@@ -327,7 +327,7 @@ pub(crate) fn session_tmp_root() -> PathBuf {
     }
 }
 /// 创建会话专属临时目录，Unix 权限限制为 0700。
-pub(crate) fn ensure_private_session_tmp_dir(session_id: &str) -> std::io::Result<PathBuf> {
+pub fn ensure_private_session_tmp_dir(session_id: &str) -> std::io::Result<PathBuf> {
     let (dir, created) = ensure_session_dir(&session_tmp_root(), session_id);
     created?;
     #[cfg(unix)]

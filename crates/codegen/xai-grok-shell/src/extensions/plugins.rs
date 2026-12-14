@@ -206,6 +206,7 @@ mod tests {
             description: None,
             skill_dirs: vec![],
             command_dirs: vec![],
+            script_commands: vec![],
             agent_dirs: vec![],
             hooks_path: None,
             mcp_config_path: None,

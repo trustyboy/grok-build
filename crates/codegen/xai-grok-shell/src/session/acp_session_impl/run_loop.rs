@@ -1911,10 +1911,11 @@ pub(super) async fn run_session(
                             let availability =
                                 session.build_command_availability(&tool_names, has_runs);
                             let (_, workflows) = session.named_workflow_snapshot();
-                            let commands = slash_commands::available_commands(
+                            let commands = slash_commands::commands_with_scripts(
                                 &skills,
                                 availability,
                                 &workflows,
+                                session.script_registry().as_deref(),
                             );
                             let _ = respond_to.send(slash_commands::ListCommandsResponse {
                                 commands,

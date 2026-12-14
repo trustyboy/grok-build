@@ -56,7 +56,42 @@ for the version of the code present in this tree.
 
 每次真人发言前查询当前项目记忆，纯聊天也生效。每轮正常结束后提交用户文字、工具名摘要及最终回复（最多 32768 字符），由服务器异步提取。相同 Git 远端的项目共用标签；没有远端时按工作区路径隔离。默认不导入旧对话和 Git 历史。服务超时或失败时继续对话，该次失败的写入不补传。
 
+插件会提示模型先判断记忆是否相关，采用时用「🧠 来自历史记忆：」标明依据。服务刚启动时首次召回可能较慢，插件最多等待 5 秒。自部署的 CPU 环境可在服务端设置 `HINDSIGHT_API_RERANKER_PROVIDER=rrf`，按多路检索结果的排名融合候选。此设置对该服务的全部记忆库生效。
+
 服务端可能保留原文，并使用配置的模型提取记忆。插件只能过滤常见形式的密钥。敏感工作可将 `enabled` 设为 `false` 同时暂停查询与写入，或分别控制 `autoRecall`、`autoRetain`。
+
+启用插件后，在当前会话直接输入下列命令。命令由本地插件执行，模型请求数为零。开关从下一轮起生效，新会话和重新载入的历史会话使用 `hindsight.json` 的默认值。`enabled: false` 是全局总开关，优先于会话设置。
+
+| 命令 | 用途 |
+| --- | --- |
+| `/hindsight` | 任一项开启时全部关闭，两项均关闭时全部开启 |
+| `/hindsight on`、`/hindsight off` | 同时开启或关闭召回和保存 |
+| `/hindsight recall on`、`/hindsight recall off` | 单独控制输入前召回 |
+| `/hindsight retain on`、`/hindsight retain off` | 单独控制回答后保存 |
+| `/hindsight status` | 显示两项开关和记忆库名称，并只读检查连接 |
+
+例如，想继续参考已有记忆，同时暂停保存新对话，可输入 `/hindsight retain off`。已召回的内容仍属于当前对话上下文。`/memory` 管理 Grok 内置记忆；在 `/plugins` 中停用 Hindsight 后，它的命令会随插件一起移除。
+
+## 插件脚本命令（本分支）
+
+受信任且已启用的插件可在 `plugin.json` 中声明 `scriptCommands`，在斜杠菜单中提供本地命令。只启用来源可信的插件，脚本以当前用户的权限运行。原有 `commands` 继续用于 Markdown 命令目录。
+
+```json
+{
+  "name": "example",
+  "scriptCommands": [{
+    "name": "example-status",
+    "description": "查询插件状态",
+    "command": "node",
+    "args": ["${GROK_PLUGIN_ROOT}/status.cjs"],
+    "argumentHint": "[detail]"
+  }]
+}
+```
+
+`command` 为程序名或路径，`args` 为固定参数。脚本在插件目录内执行，标准输入为包含 `sessionId`、`cwd`、`workspaceRoot`、`command`、`arguments` 的 JSON 对象。`arguments` 是用户输入的参数文本。标准输出直接显示在会话内，最多 64 KiB，执行时限为 10 秒。脚本首次执行后，命令和命令钩子可通过 `GROK_PLUGIN_SESSION_DIR` 共享当前会话的临时文件，请按插件名区分文件。
+
+命令名使用小写字母、数字或中间连字符，长度最多 64 个字符。内置命令、技能与工作流优先；多个插件声明同名脚本命令时，该名称暂停使用。
 
 ## 历史会话与离线项目（本分支）
 

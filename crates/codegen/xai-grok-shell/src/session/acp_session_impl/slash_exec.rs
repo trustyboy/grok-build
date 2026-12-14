@@ -1,6 +1,64 @@
 use super::*;
 
 impl SessionActor {
+    /// 只在允许本地扩展的顶层编程会话里提供脚本命令。
+    pub(super) fn script_registry(&self) -> Option<Arc<xai_grok_agent::plugins::PluginRegistry>> {
+        if self.is_chat_kind
+            || self.startup_hints.is_subagent
+            || self.hook_disabled.borrow().managed_only()
+        {
+            return None;
+        }
+        self.plugin_registry.borrow().clone()
+    }
+
+    /// 只展开清单的固定参数，用户输入不参与可执行路径或命令行拼接。
+    pub(super) async fn execute_plugin_script(
+        &self,
+        plugin: &xai_grok_agent::plugins::LoadedPlugin,
+        script: &xai_grok_agent::plugins::manifest::ScriptCommand,
+        arguments: &str,
+    ) -> String {
+        // 同一历史会话重新打开时创建独立子目录，避免复用异常退出遗留的开关。
+        let dir = &self.tool_context.plugin_session_dir;
+        if dir.get().is_none() {
+            let temp = xai_grok_workspace::session::tool_config::ensure_private_session_tmp_dir(
+                &self.session_info.id.0,
+            )
+            .and_then(|base| tempfile::Builder::new().prefix("plugins-").tempdir_in(base));
+            match temp {
+                Ok(temp) => {
+                    let _ = dir.set(Arc::new(temp));
+                }
+                Err(err) => return format!("插件会话目录创建失败：{err}"),
+            }
+        }
+        let root = plugin.root_str();
+        let data = plugin.data_dir_str();
+        let expand =
+            |s: &str| xai_grok_agent::plugins::manifest::substitute_env_vars(s, &root, &data);
+        let mut cmd = tokio::process::Command::new(expand(&script.command));
+        cmd.args(script.args.iter().map(|arg| expand(arg)))
+            .current_dir(&plugin.root)
+            .env("GROK_PLUGIN_ROOT", &root)
+            .env("GROK_PLUGIN_DATA", &data);
+        let ctx = self.hook_run_ctx();
+        let input = serde_json::json!({
+            "sessionId": ctx.session_id,
+            "cwd": self.session_info.cwd,
+            "workspaceRoot": ctx.workspace_root,
+            "command": script.name,
+            "arguments": arguments,
+        })
+        .to_string();
+        match xai_grok_hooks::runner::command::run_plugin_script(cmd, input.as_bytes(), &ctx).await
+        {
+            Ok(text) if text.is_empty() => format!("/{} 执行完成", script.name),
+            Ok(text) => text,
+            Err(error) => format!("/{}：{error}", script.name),
+        }
+    }
+
     /// Execute a built-in slash command (e.g. `/compact`, `/yolo`).
     pub(super) async fn execute_builtin_slash_command(
         self: &Arc<Self>,

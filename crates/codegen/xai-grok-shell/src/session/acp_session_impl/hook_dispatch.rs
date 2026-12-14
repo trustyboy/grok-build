@@ -110,6 +110,7 @@ impl SessionActor {
             session_id: &self.session_info.id.0,
             workspace_root: &self.hook_resolved_workspace_root,
             process_scope: self.tool_context.process_scope.clone(),
+            plugin_session_dir: self.tool_context.plugin_session_dir.get().map(|d| d.path()),
             disabled: self.hook_disabled.borrow().clone(),
         }
     }

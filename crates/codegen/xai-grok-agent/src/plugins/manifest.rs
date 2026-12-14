@@ -114,6 +114,26 @@ pub enum PathOrInline {
     Inline(serde_json::Value),
 }
 
+/// 插件声明的本地命令。固定程序和参数分别传给操作系统，用户输入只走标准输入。
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScriptCommand {
+    pub name: String,
+    pub description: String,
+    pub command: String,
+    #[serde(default)]
+    pub args: Vec<String>,
+    #[serde(default)]
+    pub argument_hint: Option<String>,
+}
+
+impl ScriptCommand {
+    /// 限制命令名为单个标识符，保留冒号给插件命名空间。
+    pub fn is_valid(&self) -> bool {
+        is_valid_plugin_name(&self.name) && !self.command.trim().is_empty()
+    }
+}
+
 /// Forward-compatible: unknown fields are silently ignored because `#[serde(deny_unknown_fields)]` is not set.
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -141,6 +161,9 @@ pub struct PluginManifest {
     pub skills: Option<PathOrPaths>,
     #[serde(default)]
     pub commands: Option<PathOrPaths>,
+    /// 与 Markdown 命令目录分开，旧版客户端可安全忽略。
+    #[serde(default)]
+    pub script_commands: Vec<ScriptCommand>,
     #[serde(default)]
     pub agents: Option<PathOrPaths>,
     #[serde(default)]
@@ -591,6 +614,7 @@ mod tests {
             keywords: vec![],
             skills: None,
             commands: None,
+            script_commands: vec![],
             agents: None,
             hooks: None,
             mcp_servers: None,
@@ -618,6 +642,7 @@ mod tests {
             keywords: vec![],
             skills: None,
             commands: None,
+            script_commands: vec![],
             agents: None,
             hooks: None,
             mcp_servers: None,
@@ -647,6 +672,7 @@ mod tests {
             keywords: vec![],
             skills: Some(PathOrPaths::Single("../outside-skills".to_string())),
             commands: None,
+            script_commands: vec![],
             agents: None,
             hooks: None,
             mcp_servers: None,
@@ -676,6 +702,7 @@ mod tests {
             keywords: vec![],
             skills: Some(PathOrPaths::Single("custom-skills".to_string())),
             commands: None,
+            script_commands: vec![],
             agents: None,
             hooks: None,
             mcp_servers: None,
@@ -705,6 +732,7 @@ mod tests {
             keywords: vec![],
             skills: None,
             commands: None,
+            script_commands: vec![],
             agents: None,
             hooks: Some(PathOrInline::Path("../outside-hooks.json".to_string())),
             mcp_servers: None,
@@ -735,6 +763,7 @@ mod tests {
             keywords: vec![],
             skills: None,
             commands: None,
+            script_commands: vec![],
             agents: None,
             hooks: None,
             mcp_servers: Some(PathOrInline::Path("../outside-mcp.json".to_string())),
@@ -758,6 +787,7 @@ mod tests {
             keywords: vec![],
             skills: None,
             commands: None,
+            script_commands: vec![],
             agents: None,
             hooks: None,
             mcp_servers: Some(PathOrInline::Inline(servers)),

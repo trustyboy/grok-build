@@ -101,6 +101,73 @@ fn hook_process_group(child: &tokio::process::Child) -> Option<Arc<ProcessGroup>
     Some(Arc::new(group))
 }
 
+/// 复用钩子进程组处理超时及会话关闭。用户参数只经 JSON 标准输入传递。
+pub async fn run_plugin_script(
+    mut command: tokio::process::Command,
+    input: &[u8],
+    ctx: &RunContext<'_>,
+) -> Result<String, String> {
+    use std::process::Stdio;
+    use tokio::io::AsyncReadExt;
+
+    const OUTPUT_LIMIT: u64 = 64 * 1024;
+    if ctx.disabled().managed_only() {
+        return Err("组织策略已禁用插件脚本".into());
+    }
+    xai_grok_tools::util::detach_command(&mut command);
+    xai_grok_sandbox::child_net::restrict_child_network(&mut command);
+    let dir = ctx.plugin_session_dir.ok_or("插件会话目录不可用")?;
+    #[allow(clippy::disallowed_methods)]
+    let mut child = command
+        .env("GROK_PLUGIN_SESSION_DIR", dir)
+        .env("GROK_SESSION_ID", ctx.session_id)
+        .env("GROK_WORKSPACE_ROOT", ctx.workspace_root)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .kill_on_drop(true)
+        .spawn()
+        .map_err(|e| format!("启动插件命令失败：{e}"))?;
+    let mut guard = HookProcessGuard::arm(hook_process_group(&child));
+    if let (Some(scope), Some(group)) = (&ctx.process_scope, &guard.group)
+        && !scope.register(group)
+    {
+        return Err("会话已经结束".into());
+    }
+    let mut stdin = child.stdin.take().ok_or("无法打开命令输入")?;
+    let stdout = child.stdout.take().ok_or("无法打开命令输出")?;
+    let mut bytes = Vec::new();
+    let status = tokio::time::timeout(Duration::from_secs(10), async {
+        let write = async move {
+            // 无参数命令可以直接退出，不要求其读取标准输入。
+            let _ = stdin.write_all(input).await;
+        };
+        let read = async {
+            stdout
+                .take(OUTPUT_LIMIT + 1)
+                .read_to_end(&mut bytes)
+                .await?;
+            if bytes.len() > OUTPUT_LIMIT as usize {
+                return Err(std::io::Error::other("插件命令输出超过 64 KiB"));
+            }
+            child.wait().await
+        };
+        tokio::join!(write, read).1
+    })
+    .await
+    .map_err(|_| "插件命令执行超时（10 秒）")?
+    .map_err(|e| e.to_string())?;
+    guard.disarm();
+    if !status.success() {
+        return Err(format!("插件命令执行失败：{status}"));
+    }
+    Ok(String::from_utf8_lossy(&bytes)
+        .trim()
+        .chars()
+        .filter(|&c| !c.is_control() || matches!(c, '\n' | '\t'))
+        .collect())
+}
+
 pub async fn run_command_hook(
     spec: &HookSpec,
     envelope: &HookEventEnvelope,
@@ -211,14 +278,18 @@ pub async fn run_command_hook(
     #[cfg(unix)]
     let env_root = Cow::Borrowed(ctx.workspace_root);
 
+    // 清除父进程继承的目录，避免嵌套启动 Grok 时串用外层会话状态。
+    cmd.envs(&spec.extra_env)
+        .env_remove("GROK_PLUGIN_SESSION_DIR");
+    if let Some(dir) = ctx.plugin_session_dir {
+        cmd.env("GROK_PLUGIN_SESSION_DIR", dir);
+    }
     #[allow(clippy::disallowed_methods)]
     let mut child = match cmd
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .current_dir(ctx.workspace_root)
-        // SECURITY: extra_env is applied before the GROK_* identity vars so a hook cannot spoof them.
-        .envs(&spec.extra_env)
         .env("GROK_HOOK_EVENT", envelope.hook_event_name.to_string())
         .env("GROK_HOOK_NAME", &spec.name)
         .env("GROK_SESSION_ID", ctx.session_id)
@@ -2124,6 +2195,7 @@ mod tests {
             session_id: "test-session",
             workspace_root: crate::test_support::workspace_root(),
             process_scope: None,
+            plugin_session_dir: None,
             disabled: Default::default(),
         }
     }
@@ -2225,6 +2297,7 @@ mod tests {
             session_id: "test-session",
             workspace_root: &workspace,
             process_scope: None,
+            plugin_session_dir: None,
             disabled: Default::default(),
         };
         let (result, _, _) = run_command_hook(&spec, &envelope, &ctx, GateKind::Observe).await;

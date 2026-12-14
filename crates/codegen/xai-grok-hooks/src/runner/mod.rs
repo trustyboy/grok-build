@@ -17,6 +17,8 @@ pub struct RunContext<'a> {
     pub session_id: &'a str,
     pub workspace_root: &'a str,
     pub process_scope: Option<xai_grok_tools::util::ProcessScope>,
+    /// 当前会话的脚本与命令钩子共享临时状态，仅在首次执行脚本后可用。
+    pub plugin_session_dir: Option<&'a std::path::Path>,
     /// Loaded by the caller off the dispatch path, so the announced count and the run loop agree and no dispatch reads the file.
     pub disabled: std::sync::Arc<crate::trust::DisabledHooks>,
 }

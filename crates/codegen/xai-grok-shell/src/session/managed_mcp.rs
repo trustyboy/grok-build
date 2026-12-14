@@ -907,6 +907,7 @@ headers = { "X-A" = "1", "X-B" = "2", "X-C" = "3" }
             keywords: vec![],
             skills: None,
             commands: None,
+            script_commands: vec![],
             agents: None,
             hooks: None,
             mcp_servers: Some(PathOrInline::Inline(serde_json::json!({
@@ -1695,6 +1696,7 @@ Authorization = "Bearer org2-token"
             keywords: vec![],
             skills: None,
             commands: None,
+            script_commands: vec![],
             agents: None,
             hooks: None,
             mcp_servers: Some(PathOrInline::Inline(serde_json::json!({
@@ -1763,6 +1765,7 @@ Authorization = "Bearer org2-token"
             keywords: vec![],
             skills: None,
             commands: None,
+            script_commands: vec![],
             agents: None,
             hooks: None,
             mcp_servers: Some(PathOrInline::Inline(serde_json::json!({
@@ -1839,6 +1842,7 @@ Authorization = "Bearer org2-token"
             keywords: vec![],
             skills: None,
             commands: None,
+            script_commands: vec![],
             agents: None,
             hooks: None,
             mcp_servers: None,

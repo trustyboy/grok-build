@@ -1260,6 +1260,7 @@ mod tests {
             session_id: "test-session",
             workspace_root: crate::test_support::workspace_root(),
             process_scope: None,
+            plugin_session_dir: None,
             disabled: Default::default(),
         }
     }

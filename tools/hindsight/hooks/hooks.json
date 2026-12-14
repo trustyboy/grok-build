@@ -1,6 +1,6 @@
 {
   "hooks": {
-    "UserPromptSubmit": [{ "hooks": [{ "type": "command", "command": "node \"${GROK_PLUGIN_ROOT}/hooks/memory.cjs\"", "timeout": 5 }] }],
+    "UserPromptSubmit": [{ "hooks": [{ "type": "command", "command": "node \"${GROK_PLUGIN_ROOT}/hooks/memory.cjs\"", "timeout": 8 }] }],
     "Stop": [{ "hooks": [{ "type": "command", "command": "node \"${GROK_PLUGIN_ROOT}/hooks/memory.cjs\"", "timeout": 5 }] }],
     "StopCancelled": [{ "hooks": [{ "type": "command", "command": "node \"${GROK_PLUGIN_ROOT}/hooks/memory.cjs\"", "timeout": 3 }] }],
     "StopFailure": [{ "hooks": [{ "type": "command", "command": "node \"${GROK_PLUGIN_ROOT}/hooks/memory.cjs\"", "timeout": 3 }] }]

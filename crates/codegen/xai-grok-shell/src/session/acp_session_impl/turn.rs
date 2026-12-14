@@ -642,6 +642,25 @@ impl SessionActor {
                 };
                 let availability = self.command_availability().await;
                 let (workflow_registry, named_workflows) = self.named_workflow_snapshot();
+                // 仅顶层真人提交可以执行本地命令；自动唤醒和模型产生的文字均不会进入这里。
+                if policy.authority.is_human_intent()
+                    && let Some((name, args)) =
+                        crate::session::slash_authority::parse_slash_prefix(&prompt_blocks)
+                    && let Some(registry) = self.script_registry()
+                    && let Some((plugin, script)) = slash_commands::script_commands(
+                        Some(&registry),
+                        &slash_skills,
+                        &named_workflows,
+                    )
+                    .into_iter()
+                    .find(|(_, cmd)| cmd.name.eq_ignore_ascii_case(name))
+                {
+                    self.persist_host_turn_user_echo(&original_prompt_text, prompt_id);
+                    self.mark_front_message_committed().await;
+                    let output = self.execute_plugin_script(plugin, script, args).await;
+                    self.send_host_turn_slash_command_output(&output).await;
+                    return ok_end_turn(0, None);
+                }
                 let resolved = slash_commands::resolve_human_intent(
                     prompt_blocks,
                     &slash_skills,

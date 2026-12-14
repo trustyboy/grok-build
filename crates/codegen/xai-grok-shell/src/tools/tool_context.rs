@@ -262,6 +262,8 @@ pub struct ToolContext {
     /// This session's child-process reaper, set at session spawn; `None` for contexts without one (subagents, defaults).
     /// Spawn sites enroll children into it; enrolled children are killed when the session closes.
     pub process_scope: Option<ProcessScope>,
+    /// 首次运行脚本时创建，插件重载沿用；最后一个会话引用释放时清理。
+    pub(crate) plugin_session_dir: std::sync::OnceLock<Arc<tempfile::TempDir>>,
     /// Same Arc as `SessionRegistry`'s retained heal lock so the actor tick and tray `list_running` cannot double-emit `SubagentFinished`.
     pub(crate) live_orphan_heal_lock: Arc<tokio::sync::Mutex<()>>,
 }
@@ -352,6 +354,7 @@ impl ToolContext {
             task_output_token_budget: None,
             sampler_retry_only_before_output: false,
             process_scope: None,
+            plugin_session_dir: Default::default(),
             live_orphan_heal_lock: Arc::new(tokio::sync::Mutex::new(())),
         }
     }
@@ -448,6 +451,7 @@ mod tests {
                 task_output_token_budget: None,
                 sampler_retry_only_before_output: false,
                 process_scope: None,
+                plugin_session_dir: Default::default(),
                 live_orphan_heal_lock: Arc::new(tokio::sync::Mutex::new(())),
             }
         }

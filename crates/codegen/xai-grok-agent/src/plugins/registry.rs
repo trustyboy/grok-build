@@ -34,6 +34,8 @@ pub struct LoadedPlugin {
     /// Resolved skill directories.
     pub skill_dirs: Vec<PathBuf>,
     pub command_dirs: Vec<PathBuf>,
+    /// 在发现阶段读取的脚本快照，执行和菜单均通过 active_plugins 过滤。
+    pub script_commands: Vec<super::manifest::ScriptCommand>,
     /// Resolved agent directories.
     pub agent_dirs: Vec<PathBuf>,
     /// Resolved hooks file path.
@@ -189,6 +191,7 @@ impl PluginRegistry {
                 agent_names,
                 skill_dirs: dp.skill_dirs,
                 command_dirs: dp.command_dirs,
+                script_commands: dp.manifest.script_commands,
                 agent_dirs: dp.agent_dirs,
                 hooks_path: dp.hooks_path,
                 mcp_config_path: dp.mcp_config_path.clone(),
@@ -603,6 +606,7 @@ pub(crate) mod tests {
                 keywords: vec![],
                 skills: None,
                 commands: None,
+                script_commands: vec![],
                 agents: None,
                 hooks: None,
                 mcp_servers: None,

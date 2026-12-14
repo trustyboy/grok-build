@@ -1080,6 +1080,7 @@ mod tests {
             session_id: "test",
             workspace_root: "/tmp",
             process_scope: None,
+            plugin_session_dir: None,
             disabled: Default::default(),
         }
     }

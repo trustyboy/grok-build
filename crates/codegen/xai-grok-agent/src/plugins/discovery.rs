@@ -641,6 +641,7 @@ fn collect_plugin(
                 keywords: vec![],
                 skills: None,
                 commands: None,
+                script_commands: vec![],
                 agents: None,
                 hooks: None,
                 mcp_servers: None,

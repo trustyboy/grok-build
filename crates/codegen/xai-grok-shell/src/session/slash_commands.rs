@@ -517,6 +517,7 @@ pub const PAGER_COMMAND_KEYS: &[&str] = &[
     "remember",
     "rename",
     "resume",
+    "retry",
     "rewind",
     "session-info",
     "sessions",
@@ -527,6 +528,7 @@ pub const PAGER_COMMAND_KEYS: &[&str] = &[
     "subagent-model",
     "subagents-model",
     "summarize",
+    "support_vision",
     "tasks",
     "terminal-check",
     "terminal-info",
@@ -806,6 +808,66 @@ pub(super) fn available_commands(
     }));
     commands
 }
+/// 菜单与执行共用过滤规则。插件同名命令均跳过，避免启用顺序改变执行目标。
+pub(super) fn script_commands<'a>(
+    registry: Option<&'a xai_grok_agent::plugins::PluginRegistry>,
+    skills: &[SkillInfo],
+    workflows: &[crate::session::workflow::registry::WorkflowListing],
+) -> Vec<(
+    &'a xai_grok_agent::plugins::LoadedPlugin,
+    &'a xai_grok_agent::plugins::manifest::ScriptCommand,
+)> {
+    let Some(registry) = registry else {
+        return Vec::new();
+    };
+    let mut entries = Vec::new();
+    let mut counts = HashMap::new();
+    for plugin in registry.active_plugins() {
+        for cmd in &plugin.script_commands {
+            if cmd.is_valid() {
+                *counts.entry(cmd.name.as_str()).or_insert(0) += 1;
+                entries.push((plugin, cmd));
+            }
+        }
+    }
+    entries.retain(|(_, cmd)| {
+        let key = cmd.name.as_str();
+        counts.get(key) == Some(&1)
+            && !is_reserved_slash_name(key)
+            && !BUILTIN_COMMANDS
+                .iter()
+                .chain(PROMPT_COMMANDS.iter())
+                .any(|b| b.name == key || b.aliases.contains(&key))
+            && !skills
+                .iter()
+                .any(|s| s.user_invocable && s.enabled && s.name.eq_ignore_ascii_case(key))
+            && !workflows.iter().any(|w| w.name.eq_ignore_ascii_case(key))
+    });
+    entries
+}
+
+/// 动态脚本走普通 ACP 命令通道，客户端按原文提交，无需展开技能提示词。
+pub(super) fn commands_with_scripts(
+    skills: &[SkillInfo],
+    availability: CommandAvailability,
+    workflows: &[crate::session::workflow::registry::WorkflowListing],
+    registry: Option<&xai_grok_agent::plugins::PluginRegistry>,
+) -> Vec<acp::AvailableCommand> {
+    let mut commands = available_commands(skills, availability, workflows);
+    for (_, cmd) in script_commands(registry, skills, workflows) {
+        commands.push(
+            acp::AvailableCommand::new(cmd.name.clone(), cmd.description.clone()).input(
+                cmd.argument_hint.as_ref().map(|hint| {
+                    acp::AvailableCommandInput::Unstructured(acp::UnstructuredCommandInput::new(
+                        hint.clone(),
+                    ))
+                }),
+            ),
+        );
+    }
+    commands
+}
+
 /// Pre-session builtin commands for `InitializeResponse._meta`.
 /// Pre-session, only config-derived gates` feature flag) can be evaluated.
 /// Runtime/tool-dependent gates stay closed because there's no session context yet.
@@ -1169,7 +1231,16 @@ pub(crate) async fn list_commands(
             .map(std::path::Path::new),
     );
     Ok(ListCommandsResponse {
-        commands: available_commands(&skills, availability, &workflows),
+        commands: commands_with_scripts(
+            &skills,
+            availability,
+            &workflows,
+            plugin_registry.filter(|_| {
+                !xai_grok_workspace::permission::resolution::managed_settings()
+                    .non_managed_hooks
+                    .is_disabled()
+            }),
+        ),
         tools: None,
     })
 }

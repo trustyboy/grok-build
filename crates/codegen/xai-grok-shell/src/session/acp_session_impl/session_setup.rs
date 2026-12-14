@@ -265,7 +265,12 @@ impl SessionActor {
         let availability = self.build_command_availability(&tool_names, has_workflow_runs);
         self.maybe_reconcile_active_goal_without_plan().await;
         let (_, workflows) = self.named_workflow_snapshot();
-        let commands = slash_commands::available_commands(&skills, availability, &workflows);
+        let commands = slash_commands::commands_with_scripts(
+            &skills,
+            availability,
+            &workflows,
+            self.script_registry().as_deref(),
+        );
         let meta = Some(slash_commands::build_tools_meta(&tool_names));
         if !matches!(trigger, AdvertiseTrigger::UsageMeta) {
             let mut names: Vec<&str> = commands.iter().map(|c| c.name.as_str()).collect();

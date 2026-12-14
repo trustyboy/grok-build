@@ -218,10 +218,17 @@ if ($LASTEXITCODE -ne 0) { throw "hkh-win Release 构建失败，SSH 退出码�
 - 工具图片由 `sampling-types/src/conversation/chat_completions.rs` 在请求转换时追加到完整工具结果组后的用户消息，`tool.content` 保持字符串。多工具结果必须连续，图片按来源调用 ID 标记并保持顺序；历史本体和 Responses/Messages 原生图片格式保持原样。
 - 工具图片定向测试运行 sampling-types 的 `chat_completions`、`tool_result_with_images` 和 sampler 的 `chat_completions_tool_images`；构建后运行 `python -B tools/test-tool-result-images.py`，验证真实读图、视觉模型切换、冷恢复和视觉关闭。
 
+## 插件脚本命令
+
+- `plugin.json` 的 `scriptCommands` 独立于 Markdown `commands`。`session/slash_commands.rs` 统一筛选已启用且受信任的插件并处理重名和保留名，覆盖会话前查询、会话内查询、动态菜单和执行。仅顶层编程会话的真人输入可以触发脚本，遵守受管钩子限制。
+- `slash_exec.rs` 展开固定参数，`xai-grok-hooks/src/runner/command.rs` 经 stdin JSON 传入用户参数并限制执行时间与输出。`GROK_PLUGIN_SESSION_DIR` 由当前会话按需创建并回收，插件重载沿用，冷恢复重新分配。脚本命令在推理及记忆钩子前直接结束。
+
 ## Hindsight 项目记忆
 
 - `UserPromptSubmit` 的命令及 HTTP 放行结果支持 `hookSpecificOutput.additionalContext`。`turn.rs` 仅在顶层真人输入时按序注入独立的 `wrap_hook_note`，保留门禁、回显与 `UserPromptTransform` 的原有顺序。`isHumanPrompt` 用于排除后台唤醒及子代理。
 - 插件源码 `tools/hindsight`，安装到 `$GROK_HOME/plugins/hindsight`，连接凭据仅放用户目录 `hindsight.json`。同一库按项目严格匹配标签，`sessionId` 和 `promptId` 配对，逐轮提交，禁止带入工具正文、召回提醒和系统提示词。Release 后运行 `python -B tools/test-hindsight.py`。
+- `/hindsight` 由插件声明。命令与钩子共用 `session.cjs`，会话文件只存召回与保存的覆盖值，`enabled: false` 优先。`status` 只读查询库配置，回归使用隔离的本地假服务。
+- 当前服务使用 RRF，插件保留三类事实及服务端顺序。召回等待 5 秒，提交钩子上限 8 秒，保存和连接检查沿用 2.5 秒。`<hindsight_memory>` 和独立的记忆来源行禁止再次入库。
 
 ## 插件系统（vision-bridge）
 

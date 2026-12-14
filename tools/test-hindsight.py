@@ -1,4 +1,4 @@
-"""用隔离配置和真实 Release 后端检查 Hindsight 的逐轮召回、保存及失败放行。"""
+"""用隔离配置、临时脚本命令插件和真实 Release 后端检查 Hindsight 记忆与命令开关。"""
 import argparse
 import importlib.util
 import json
@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 
@@ -19,44 +20,98 @@ FAST = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(FAST)
 API_KEY = "test-hindsight"
 PATH = "/v1/default/banks/coding/memories"
+CONFIG_PATH = "/v1/default/banks/coding/config"
+# 临时插件验证通用机制，包含异常退出和输出超限。
+FIXTURE_SCRIPT = """'use strict';
+// 读取统一标准输入，校验会话字段后原样回显文字参数。
+const fs = require('node:fs');
+let input = '';
+process.stdin.setEncoding('utf8');
+process.stdin.on('data', chunk => { input += chunk; });
+process.stdin.on('end', () => {
+  const event = JSON.parse(input);
+  if (!event.sessionId || event.command !== 'fixture-echo' || !event.cwd
+      || !fs.statSync(event.cwd).isDirectory()) {
+    console.error('fixture-echo: missing fields');
+    process.exit(2);
+  }
+  if (event.arguments === 'fail') process.exit(3);
+  if (event.arguments === 'dir') return process.stdout.write(process.env.GROK_PLUGIN_SESSION_DIR);
+  process.stdout.write(event.arguments === 'large' ? 'x'.repeat(65537) : 'fixture-echo:' + event.arguments);
+});
+"""
+
+
+def write_fixture_plugin(root):
+    """写入只依赖 Node 标准输入的临时脚本命令插件。"""
+    root.mkdir(parents=True)
+    (root / "plugin.json").write_text(json.dumps({
+        "name": "fixture-echo",
+        "version": "1.0.0",
+        "description": "脚本命令回归插件",
+        "scriptCommands": [{
+            "name": "fixture-echo",
+            "description": "回显参数验证脚本命令",
+            "command": "node",
+            "args": ["${GROK_PLUGIN_ROOT}/echo.cjs"],
+        }, {"name": "retry", "description": "保留名冲突", "command": "node"},
+            {"name": "same-name", "description": "重复一", "command": "node"},
+            {"name": "same-name", "description": "重复二", "command": "node"}],
+    }, ensure_ascii=False, indent=2), encoding="utf-8")
+    (root / "echo.cjs").write_text(FIXTURE_SCRIPT, encoding="utf-8")
 
 
 class Hindsight(BaseHTTPRequestHandler):
-    """模拟 Hindsight 的响应，并保留两条通道的实际请求。"""
+    """模拟 Hindsight 的读写通道，并单独记录状态命令的配置读取。"""
 
     def log_message(self, *_args):
         pass
 
-    def do_POST(self):
-        payload = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-        self.server.requests.append((self.path, self.headers.get("Authorization"), payload))
-        status = 200
-        if self.path == PATH + "/recall":
-            text = self.server.memory
-            if text is None:
-                status = 503
-            result = {"results": [{"text": text}] if text else []}
-        elif self.path == PATH:
-            result = {"success": True}
-        else:
-            self.send_error(404)
-            return
-        body = json.dumps(result, ensure_ascii=False).encode()
+    def respond(self, status, payload):
+        """统一写入带长度的 JSON 响应。"""
+        body = json.dumps(payload, ensure_ascii=False).encode()
         self.send_response(status)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
 
+    def do_GET(self):
+        """只有状态命令读取记忆库配置，其余路径不会被误当成成功。"""
+        self.server.gets.append((self.path, self.headers.get("Authorization")))
+        if self.path != CONFIG_PATH:
+            self.send_error(404)
+            return
+        self.respond(self.server.config_status, {"bank_id": "coding"})
+
+    def do_POST(self):
+        """召回与保存共用一条通道，按路径区分并保留鉴权。"""
+        payload = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        self.server.requests.append((self.path, self.headers.get("Authorization"), payload))
+        if self.path == PATH + "/recall":
+            if self.server.memory is None:
+                self.respond(503, {"detail": "fixture recall unavailable"})
+                return
+            if self.server.memory == "HINDSIGHT_RECALL_COLD":
+                # 模拟服务重启后实测约 3.3 秒的首次召回，覆盖旧的 2.5 秒超时。
+                time.sleep(3.3)
+            self.respond(200, {"results": [{"text": self.server.memory}] if self.server.memory else []})
+        elif self.path == PATH:
+            self.respond(200, {"success": True})
+        else:
+            self.send_error(404)
+
 
 def run_checks(exe, root, model, hindsight):
-    """按一次提交一次保存核对注入时机、内容、鉴权和项目作用域。"""
+    """按原有记忆回归、命令开关、会话隔离和临时插件逐项核对。"""
     home, cwd = root / "home", root / "work"
     home.mkdir()
     cwd.mkdir()
     plugin = Path(__file__).resolve().parent / "hindsight"
     shutil.copytree(plugin, home / "plugins" / "hindsight")
-    config = FAST.make_config(model.server_port) + '\n[plugins]\nenabled = ["hindsight"]\n'
+    write_fixture_plugin(home / "plugins" / "fixture-echo")
+    config = (FAST.make_config(model.server_port)
+              + '\n[plugins]\nenabled = ["hindsight", "fixture-echo"]\n')
     (home / "config.toml").write_text(config, encoding="utf-8")
     (home / "hindsight.json").write_text(json.dumps({
         "apiUrl": f"http://127.0.0.1:{hindsight.server_port}", "apiKey": API_KEY, "bankId": "coding",
@@ -83,8 +138,8 @@ def run_checks(exe, root, model, hindsight):
 
             seen = set()
 
-            def check_turn(session, prompt, memory):
-                """历史提醒可以留在消息前缀，当前轮只能增加本次召回。"""
+            def turn(session, prompt, memory, recall=True, retain=True):
+                """普通轮次按当前开关核对模型本轮内容及实际记忆读写。"""
                 model.requests.clear()
                 hindsight.requests.clear()
                 hindsight.memory = memory
@@ -94,35 +149,141 @@ def run_checks(exe, root, model, hindsight):
                 requests = [body for _, body in model.requests if body.get("model") == "chat-wire"]
                 assert requests, "模型未收到用户消息"
                 messages = requests[0]["messages"]
+                conversation = json.dumps([m for m in messages if m["role"] in ("user", "assistant")],
+                                          ensure_ascii=False)
+                assert "/hindsight status" not in conversation and "Hindsight ·" not in conversation, \
+                    "插件命令或输出进入了模型上下文"
                 last_reply = max((i for i, m in enumerate(messages) if m["role"] == "assistant"), default=-1)
                 current = json.dumps(messages[last_reply + 1:], ensure_ascii=False)
                 assert prompt in current and API_KEY not in current
-                assert current.count("HINDSIGHT_RECALL_") == int(bool(memory)), "新增提醒数量不符"
-                assert not memory or memory in current, "首个模型请求缺少本轮召回"
-                assert [r[0] for r in hindsight.requests] == [PATH + "/recall", PATH], hindsight.requests
+                assert current.count("HINDSIGHT_RECALL_") == int(bool(memory) and recall), "本轮提醒数量不符"
+                for marker in ("<hindsight_memory>", "</hindsight_memory>", "🧠 来自历史记忆："):
+                    assert current.count(marker) == int(bool(memory) and recall), f"记忆注入标记异常：{marker}"
+                if recall:
+                    assert not memory or memory in current, "首个模型请求缺少本轮召回"
+                expected = ([PATH + "/recall"] if recall else []) + ([PATH] if retain else [])
+                assert [path for path, _, _ in hindsight.requests] == expected, hindsight.requests
                 assert all(auth == f"Bearer {API_KEY}" for _, auth, _ in hindsight.requests)
-                query, save = [r[2] for r in hindsight.requests]
-                assert prompt in query["query"] and query["tags_match"] == "all_strict"
+                query = hindsight.requests[0][2] if recall else None
+                if recall:
+                    assert prompt in query["query"] and query["tags_match"] == "all_strict"
+                    for secret in ("fixture-private", "HINDSIGHT_RECALL_", API_KEY):
+                        assert secret not in json.dumps(query), f"召回出现额外内容：{secret}"
+                if not retain:
+                    return None
+                save = hindsight.requests[-1][2]
                 assert save["async"] is True and len(save["items"]) == 1
                 item = save["items"][0]
-                assert item["tags"] == query["tags"] and len(item["tags"]) == 1
+                assert len(item["tags"]) == 1, item
+                assert not recall or item["tags"] == query["tags"]
                 assert item["document_id"] not in seen
                 seen.add(item["document_id"])
                 turns = json.loads(item["content"])
                 assert [t["role"] for t in turns] == ["user", "assistant"]
                 assert prompt in turns[0]["content"] and turns[1]["content"] == "ok"
-                for secret in ("fixture-private", "HINDSIGHT_RECALL_", API_KEY):
-                    assert secret not in json.dumps([query, save]), f"出现额外内容：{secret}"
+                for secret in ("fixture-private", "HINDSIGHT_RECALL_", "<hindsight_memory>", "来自历史记忆", API_KEY):
+                    assert secret not in json.dumps(save, ensure_ascii=False), f"保存出现额外内容：{secret}"
                 return item["tags"]
 
+            def command_output(session):
+                """只收集会话直接推送的文本块，命令输出不经过模型。"""
+                texts = []
+                for message in rpc.notifications:
+                    params = message.get("params") or {}
+                    update = params.get("update") or {}
+                    if message.get("method") != "session/update" or params.get("sessionId") != session:
+                        continue
+                    content = update.get("content") or {}
+                    if update.get("sessionUpdate") == "agent_message_chunk" and content.get("type") == "text":
+                        texts.append(content.get("text", ""))
+                return "".join(texts)
+
             first = new_session(cwd)
-            tag = check_turn(first, "请用中文回答", "HINDSIGHT_RECALL_ONE")
-            assert tag == check_turn(first, "记得上次的设置吗", "HINDSIGHT_RECALL_TWO")
-            assert tag == check_turn(first, "召回返回 503 时继续", None)
+
+            def command(text, expect_config=False):
+                """命令轮次直接输出，不得请求模型或触发召回与保存。"""
+                model.requests.clear()
+                hindsight.requests.clear()
+                hindsight.gets.clear()
+                rpc.notifications.clear()
+                result = rpc.call("session/prompt", {"sessionId": first, "prompt": [{"type": "text", "text": text}]})
+                assert result["stopReason"] == "end_turn", (text, result)
+                assert not model.requests, ("命令不应请求模型", text)
+                assert not hindsight.requests, ("命令不应读写记忆", text, hindsight.requests)
+                assert len(hindsight.gets) == int(expect_config), (text, hindsight.gets)
+                if expect_config:
+                    path, auth = hindsight.gets[0]
+                    assert path == CONFIG_PATH, hindsight.gets
+                    assert auth == f"Bearer {API_KEY}", hindsight.gets
+                output = command_output(first)
+                assert output.strip(), ("命令没有直接输出", text)
+                assert API_KEY not in output, text
+                return output
+
+            tag = turn(first, "请用中文回答", "HINDSIGHT_RECALL_COLD")
+            print("PASS: 首轮延迟 3.3 秒后仍向模型注入记忆及引用提示", flush=True)
+            assert tag == turn(first, "记得上次的设置吗", "HINDSIGHT_RECALL_TWO")
+            assert tag == turn(first, "召回返回 503 时继续", None)
             other = root / "other"
             other.mkdir()
-            assert tag != check_turn(new_session(other), "另一项目没有记忆", "")
-            print("PASS: Hindsight 纯聊天首次推理、逐轮保存、脱敏、503 放行及项目隔离")
+            assert tag != turn(new_session(other), "另一项目没有记忆", "")
+            print("PASS: 原有逐轮召回、保存、脱敏、503 放行及项目隔离", flush=True)
+
+            status = command("/hindsight status", expect_config=True)
+            assert all(word in status for word in ("coding", "连接：正常", "召回开启", "保存开启")), status
+            hindsight.config_status = 503
+            assert "HTTP 503" in command("/hindsight status", expect_config=True)
+            hindsight.config_status = 200
+            assert "召回关闭，保存关闭" in command("/hindsight")
+            assert "用法" in command("/hindsight bogus")
+            assert "召回开启，保存开启" in command("/hindsight")
+            command("/hindsight off")
+            turn(first, "关闭后不再召回或保存", "HINDSIGHT_RECALL_OFF", recall=False, retain=False)
+            turn(new_session(cwd), "新会话默认开启", "HINDSIGHT_RECALL_FRESH")
+            command("/hindsight on")
+            turn(first, "恢复后继续逐轮记忆", "HINDSIGHT_RECALL_ON")
+            command("/hindsight recall off")
+            turn(first, "关闭召回仍保存", "HINDSIGHT_RECALL_PAUSED", recall=False, retain=True)
+            command("/hindsight recall on")
+            command("/hindsight retain off")
+            turn(first, "关闭保存仍召回", "HINDSIGHT_RECALL_KEPT", recall=True, retain=False)
+            assert "保存开启" in command("/hindsight retain on")
+            command("/hindsight on")
+            print("PASS: Hindsight 命令直接输出、开关、部分开关及会话隔离", flush=True)
+
+            # commands/list 直接返回命令清单，没有普通扩展的 result 包装。
+            catalog = rpc.call("_x.ai/commands/list", {"cwd": str(cwd)})
+            assert "hindsight" in {item["name"] for item in catalog["commands"]}
+            catalog = rpc.call("_x.ai/commands/list", {"sessionId": first})
+            descriptions = {item["name"]: item.get("description", "") for item in catalog["commands"]}
+            assert "fixture-echo" in descriptions, catalog
+            assert "hindsight" in descriptions and "same-name" not in descriptions
+            assert "保留名冲突" not in descriptions.values()
+            assert "回显" in descriptions["fixture-echo"], descriptions["fixture-echo"]
+            argument = '参数 保留 "引号" $HOME'
+            output = command("/fixture-echo " + argument)
+            assert output == "fixture-echo:" + argument, output
+            assert "执行失败" in command("/fixture-echo fail")
+            assert "64 KiB" in command("/fixture-echo large")
+            session_dir = Path(command("/fixture-echo dir"))
+            assert session_dir.is_dir()
+            print("PASS: 脚本命令菜单、stdin 字段、参数原样传递及 stdout 直接输出", flush=True)
+            for action in ("disable", "enable"):
+                outcome = rpc.ext("x.ai/plugins/action", {"sessionId": first, "action": {
+                    "type": action, "plugin_id": "hindsight"}})
+                catalog = rpc.call("_x.ai/commands/list", {"sessionId": first})
+                names = {item["name"] for item in catalog["commands"]}
+                assert ("hindsight" in names) == (action == "enable"), outcome
+                assert "fixture-echo" in names
+            print("PASS: 停用和重新启用插件时命令同步更新", flush=True)
+            assert Path(command("/fixture-echo dir")) == session_dir
+            closed = rpc.ext("x.ai/session/close", {"sessionId": first})
+            assert closed["outcome"] == "closed", closed
+            deadline = time.monotonic() + 5
+            while session_dir.exists() and time.monotonic() < deadline:
+                time.sleep(0.05)
+            assert not session_dir.exists(), "会话关闭后插件临时目录仍存在"
+            print("PASS: 插件重载沿用会话目录，关闭后回收", flush=True)
         except Exception:
             stderr.seek(0)
             print(stderr.read()[-5000:])
@@ -144,6 +305,8 @@ def main():
         for server in (model, hindsight):
             server.requests = []
             threading.Thread(target=server.serve_forever, daemon=True).start()
+        hindsight.gets = []
+        hindsight.config_status = 200
         try:
             with tempfile.TemporaryDirectory(prefix="grok-hindsight-") as root:
                 run_checks(exe, Path(root), model, hindsight)

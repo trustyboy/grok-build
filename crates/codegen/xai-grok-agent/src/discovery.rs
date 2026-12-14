@@ -688,6 +688,7 @@ mod tests {
             description: Some(format!("Plugin {plugin_name}")),
             skill_dirs: vec![],
             command_dirs: vec![],
+            script_commands: vec![],
             agent_dirs,
             hooks_path: None,
             mcp_config_path: None,
