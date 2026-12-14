@@ -912,20 +912,20 @@ impl SessionActor {
             }
             acc
         });
+        let mut prompt_context = Vec::new();
         let prompt_block = if policy.authority != InputAuthority::ModelAuthoredUntrusted {
-            let prompt_gate_verdict = self
+            let is_human_prompt = self.should_enforce_prompt_block(&policy);
+            let (prompt_gate_verdict, additional_context) = self
                 .dispatch_prompt_submit_hook(
                     xai_grok_hooks::event::HookPayload::UserPromptSubmit {
                         prompt: Some(text.clone()),
+                        is_human_prompt,
                         subagent_type: self.subagent_type_label(),
                     },
                     Some(prompt_id),
                 )
                 .await;
-            match (
-                self.should_enforce_prompt_block(&policy),
-                prompt_gate_verdict,
-            ) {
+            match (is_human_prompt, prompt_gate_verdict) {
                 (true, xai_grok_hooks::result::PromptDecision::Block { reason, hook_name }) => {
                     Some((hook_name, reason))
                 }
@@ -940,7 +940,12 @@ impl SessionActor {
                         .await;
                     None
                 }
-                (_, xai_grok_hooks::result::PromptDecision::Allow) => None,
+                (_, xai_grok_hooks::result::PromptDecision::Allow) => {
+                    if is_human_prompt {
+                        prompt_context = additional_context;
+                    }
+                    None
+                }
             }
         } else {
             None
@@ -1208,6 +1213,16 @@ impl SessionActor {
                 .await;
             if trace_gcs_config.is_some() {
                 self.chat_state_handle.begin_turn_capture();
+            }
+            // 作为独立的非可信提醒进入本轮历史，保持原始输入、回显和视觉变换相互独立。
+            for context in prompt_context {
+                self.chat_state_handle
+                    .push_user_message(self.wrap_hook_note(
+                        xai_grok_hooks::event::HookEventName::UserPromptSubmit,
+                        HookNoteKind::Context,
+                        &context.hook_name,
+                        &context.text,
+                    ));
             }
             let mut user_chat = match input_origin.as_prompt_origin() {
                 super::super::PromptOrigin::TaskCompleted { .. } => {

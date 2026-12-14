@@ -423,7 +423,7 @@ fn parse_http_prompt_result(
                 reason,
                 hook_name: hook_name.to_string(),
             },
-            Ok(None) => HookRunnerResult::Success,
+            Ok(None) => json.allowed_result(),
             Err(err) => HookRunnerResult::Failed(err),
         },
         Err(e) => {
@@ -747,11 +747,16 @@ mod tests {
 
     #[test]
     fn http_prompt_allows_on_success_without_verdict() {
+        let context = r#"{"hookSpecificOutput":{"additionalContext":"ctx"}}"#;
+        assert!(matches!(
+            parse_http_prompt_result(context, StatusCode::OK, "prompt-hook"),
+            HookRunnerResult::Allow { additional_context: Some(text), .. } if text == "ctx"
+        ));
         for body in [
             "",
             "plain text",
             "{}",
-            r#"{"hookSpecificOutput":{"additionalContext":"ctx"}}"#,
+            r#"{"hookSpecificOutput":{"additionalContext":42}}"#,
             "not json at all",
         ] {
             let result = parse_http_prompt_result(body, StatusCode::OK, "prompt-hook");

@@ -957,6 +957,7 @@ fn parse_prompt_result(
                         elapsed,
                     );
                 }
+                Ok(None) if exit_code == 0 => return (json.allowed_result(), elapsed),
                 Ok(None) => {}
                 Err(err) => {
                     if exit_code == GATE_EXIT_CODE {
@@ -1879,12 +1880,20 @@ mod tests {
     }
 
     #[test]
-    fn prompt_allow_on_exit_0_discards_stdout() {
+    fn prompt_context_requires_success_and_matching_event() {
+        let body = r#"{"hookSpecificOutput":{"hookEventName":"UserPromptSubmit","additionalContext":"ctx"}}"#;
+        let parse = |code| parse_prompt_result(body, "", code, "p", Duration::ZERO).0;
+        assert!(
+            matches!(parse(0), HookRunnerResult::Allow { additional_context: Some(text), .. } if text == "ctx")
+        );
+        assert!(matches!(parse(2), HookRunnerResult::Block { .. }));
+        assert!(matches!(parse(1), HookRunnerResult::Failed(_)));
         for stdout in [
             "",
             "plain context text",
             "{}",
-            r#"{"hookSpecificOutput":{"additionalContext":"ctx","sessionTitle":"t"}}"#,
+            r#"{"hookSpecificOutput":{"additionalContext":"  "}}"#,
+            r#"{"hookSpecificOutput":{"hookEventName":"Stop","additionalContext":"ctx"}}"#,
         ] {
             let (result, _) = parse_prompt_result(stdout, "", 0, "p", Duration::ZERO);
             assert!(

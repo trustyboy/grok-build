@@ -447,15 +447,18 @@ impl SessionActor {
         &self,
         payload: xai_grok_hooks::event::HookPayload,
         prompt_id: Option<&str>,
-    ) -> xai_grok_hooks::result::PromptDecision {
+    ) -> (
+        xai_grok_hooks::result::PromptDecision,
+        Vec<xai_grok_hooks::dispatcher::AdditionalContext>,
+    ) {
         let event = xai_grok_hooks::event::HookEventName::UserPromptSubmit;
         if !self.may_have_hooks_for(event) {
-            return xai_grok_hooks::result::PromptDecision::Allow;
+            return (xai_grok_hooks::result::PromptDecision::Allow, Vec::new());
         }
         // Fires observe-only client hooks before (and independent of) the on-disk registry guard below.
         let envelope = self.fire_hook(event, prompt_id.map(|s| s.to_string()), payload);
         let Some(registry) = self.hook_registry.borrow().clone() else {
-            return xai_grok_hooks::result::PromptDecision::Allow;
+            return (xai_grok_hooks::result::PromptDecision::Allow, Vec::new());
         };
         let ctx = self.hook_run_ctx();
         let batch = self.announce_hook_run(&registry, &envelope, &ctx);
@@ -464,7 +467,7 @@ impl SessionActor {
         self.send_hook_execution(&batch, &gate.results).await;
         self.emit_hook_executed_telemetry(&batch.event_name, None, &gate.results)
             .await;
-        gate.decision
+        (gate.decision, gate.additional_context)
     }
 
     pub(super) async fn emit_hook_executed_telemetry(

@@ -38,6 +38,26 @@ for the version of the code present in this tree.
 
 ---
 
+## Hindsight 项目记忆（本分支）
+
+使用 Node.js 22 或更高版本，将 `tools/hindsight` 复制到 `~/.grok/plugins/hindsight`。在 `~/.grok/config.toml` 的 `[plugins] enabled` 数组中追加 `"hindsight"`，保留已有插件。只使用 Hindsight 时，可将 `[memory]` 和 `[memory_v2]` 的 `enabled` 都设为 `false`。
+
+在用户目录 `~/.grok/hindsight.json` 填写服务地址、密钥和已创建的记忆库，限制该文件的访问权限。设置了 `GROK_HOME` 时使用该目录。重启 Grok 后生效。
+
+```json
+{
+  "apiUrl": "http://127.0.0.1:8888",
+  "apiKey": "你的服务密钥",
+  "bankId": "coding",
+  "autoRecall": true,
+  "autoRetain": true
+}
+```
+
+每次真人发言前查询当前项目记忆，纯聊天也生效。每轮正常结束后提交用户文字、工具名摘要及最终回复（最多 32768 字符），由服务器异步提取。相同 Git 远端的项目共用标签；没有远端时按工作区路径隔离。默认不导入旧对话和 Git 历史。服务超时或失败时继续对话，该次失败的写入不补传。
+
+服务端可能保留原文，并使用配置的模型提取记忆。插件只能过滤常见形式的密钥。敏感工作可将 `enabled` 设为 `false` 同时暂停查询与写入，或分别控制 `autoRecall`、`autoRetain`。
+
 ## 历史会话与离线项目（本分支）
 
 历史列表、最近会话和搜索索引读取本地保存的会话数据，历史项目位于离线网络盘时也可查询。按 ID 恢复使用 `grok --resume <会话ID>`；继续当前目录最近的会话使用 `grok --continue`。

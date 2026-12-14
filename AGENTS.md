@@ -218,6 +218,11 @@ if ($LASTEXITCODE -ne 0) { throw "hkh-win Release 构建失败，SSH 退出码�
 - 工具图片由 `sampling-types/src/conversation/chat_completions.rs` 在请求转换时追加到完整工具结果组后的用户消息，`tool.content` 保持字符串。多工具结果必须连续，图片按来源调用 ID 标记并保持顺序；历史本体和 Responses/Messages 原生图片格式保持原样。
 - 工具图片定向测试运行 sampling-types 的 `chat_completions`、`tool_result_with_images` 和 sampler 的 `chat_completions_tool_images`；构建后运行 `python -B tools/test-tool-result-images.py`，验证真实读图、视觉模型切换、冷恢复和视觉关闭。
 
+## Hindsight 项目记忆
+
+- `UserPromptSubmit` 的命令及 HTTP 放行结果支持 `hookSpecificOutput.additionalContext`。`turn.rs` 仅在顶层真人输入时按序注入独立的 `wrap_hook_note`，保留门禁、回显与 `UserPromptTransform` 的原有顺序。`isHumanPrompt` 用于排除后台唤醒及子代理。
+- 插件源码 `tools/hindsight`，安装到 `$GROK_HOME/plugins/hindsight`，连接凭据仅放用户目录 `hindsight.json`。同一库按项目严格匹配标签，`sessionId` 和 `promptId` 配对，逐轮提交，禁止带入工具正文、召回提醒和系统提示词。Release 后运行 `python -B tools/test-hindsight.py`。
+
 ## 插件系统（vision-bridge）
 
 - 功能：主模型不支持视觉时，`UserPromptTransform` 钩子在用户消息发送前注入提示词，引导模型调用 vision MCP 工具识别图片（如 `opencode-vision-lite` 的 `vision_analyze`）；模型 `supports_vision=true` 时插件放行不注入。

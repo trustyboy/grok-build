@@ -547,6 +547,9 @@ pub enum HookPayload {
     UserPromptSubmit {
         #[serde(skip_serializing_if = "Option::is_none")]
         prompt: Option<String>,
+        /// 仅顶层真人输入为真，便于外部钩子跳过后台唤醒和子代理。
+        #[serde(rename = "isHumanPrompt")]
+        is_human_prompt: bool,
         #[serde(rename = "subagentType", skip_serializing_if = "Option::is_none")]
         subagent_type: Option<String>,
     },

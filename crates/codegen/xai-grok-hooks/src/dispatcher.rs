@@ -353,6 +353,8 @@ pub async fn dispatch_pre_tool_use(
 
 pub struct PromptGateResult {
     pub decision: PromptDecision,
+    /// 按执行顺序收集；门禁阻止提交时一并丢弃。
+    pub additional_context: Vec<AdditionalContext>,
     pub results: Vec<HookRunResult>,
 }
 
@@ -375,6 +377,7 @@ pub async fn dispatch_prompt_gate(
             Some(GateBlock { hook_name, reason }) => PromptDecision::Block { reason, hook_name },
             None => PromptDecision::Allow,
         },
+        additional_context: outcome.additional_context,
         results: outcome.results,
     }
 }
@@ -1795,6 +1798,7 @@ mod tests {
             permission_mode: None,
             payload: HookPayload::UserPromptSubmit {
                 prompt: Some("deploy to prod".into()),
+                is_human_prompt: true,
                 subagent_type: None,
             },
         }

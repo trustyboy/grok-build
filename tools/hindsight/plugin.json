@@ -1,0 +1,5 @@
+{
+  "name": "hindsight",
+  "version": "1.0.0",
+  "description": "在真人输入前召回项目记忆，在回答结束后将本轮对话交给自部署 Hindsight。"
+}

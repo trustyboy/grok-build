@@ -375,6 +375,31 @@ pub(crate) struct PromptHookJson {
     pub decision: Option<String>,
     #[serde(default)]
     pub reason: Option<String>,
+    // 扩展字段损坏时仍须识别同一条输出里的 block。
+    #[serde(default, rename = "hookSpecificOutput")]
+    hook_specific_output: Option<serde_json::Value>,
+}
+
+impl PromptHookJson {
+    /// 仅在钩子成功放行后采用结构化上下文，普通日志不进入模型。
+    fn allowed_result(&self) -> HookRunnerResult {
+        let Some(output) = &self.hook_specific_output else {
+            return HookRunnerResult::Success;
+        };
+        if let Some(event) = output.get("hookEventName")
+            && event != "UserPromptSubmit"
+            && event != "user_prompt_submit"
+        {
+            return HookRunnerResult::Success;
+        }
+        match output.get("additionalContext").and_then(|v| v.as_str()) {
+            Some(text) if !text.trim().is_empty() => HookRunnerResult::Allow {
+                updated_input: None,
+                additional_context: Some(clip_text(text, MAX_HOOK_FEEDBACK_CHARS)),
+            },
+            _ => HookRunnerResult::Success,
+        }
+    }
 }
 
 pub(crate) fn prompt_json_to_block(
