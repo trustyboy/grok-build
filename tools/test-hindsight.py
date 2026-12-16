@@ -1,4 +1,4 @@
-"""用隔离配置、临时脚本命令插件和真实 Release 后端检查 Hindsight 记忆与命令开关。"""
+"""使用隔离配置和真实 Release 后端验证 Hindsight 自动召回、主动检索与会话开关。"""
 import argparse
 import importlib.util
 import json
@@ -61,6 +61,23 @@ def write_fixture_plugin(root):
     (root / "echo.cjs").write_text(FIXTURE_SCRIPT, encoding="utf-8")
 
 
+class Model(FAST.Upstream):
+    """按指定顺序发起工具调用，其余轮次沿用固定回复。"""
+
+    def do_POST(self):
+        if not self.server.calls:
+            return super().do_POST()
+        payload = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+        self.server.requests.append((self.path, payload))
+        name, arguments = self.server.calls.pop(0)
+        call = {"index": 0, "id": f"call_{self.server.turn}_{len(self.server.requests)}", "type": "function",
+                "function": {"name": name, "arguments": json.dumps(arguments)}}
+        chunk = {"id": "fixture", "object": "chat.completion.chunk", "created": 1, "model": payload["model"],
+                 "choices": [{"index": 0, "delta": {"role": "assistant", "tool_calls": [call]},
+                              "finish_reason": "tool_calls"}]}
+        self.respond(("data: " + json.dumps(chunk) + "\n\ndata: [DONE]\n\n").encode(), "text/event-stream")
+
+
 class Hindsight(BaseHTTPRequestHandler):
     """模拟 Hindsight 的读写通道，并单独记录状态命令的配置读取。"""
 
@@ -87,8 +104,20 @@ class Hindsight(BaseHTTPRequestHandler):
     def do_POST(self):
         """召回与保存共用一条通道，按路径区分并保留鉴权。"""
         payload = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        if self.path == PATH + "/recall" and "tag_groups" in payload:
+            # 跨项目请求独立记录，两个并发查询的到达顺序不影响断言。
+            self.server.cross_requests.append((self.headers.get("Authorization"), payload))
+            if self.server.other_memories is None:
+                self.respond(503, {"detail": "fixture cross unavailable"})
+            else:
+                self.respond(200, {"results": self.server.other_memories})
+            return
         self.server.requests.append((self.path, self.headers.get("Authorization"), payload))
         if self.path == PATH + "/recall":
+            if payload["query"].startswith("主动搜索"):
+                fact = "ACTIVE_FIRST" if "线索" in payload["query"] else "ACTIVE_SECOND"
+                self.respond(200, {"results": [{"text": fact + " password=server-secret"}] * 2})
+                return
             if self.server.memory is None:
                 self.respond(503, {"detail": "fixture recall unavailable"})
                 return
@@ -134,14 +163,24 @@ def run_checks(exe, root, model, hindsight):
 
             def new_session(directory):
                 return rpc.call("session/new", {"cwd": str(directory), "mcpServers": [],
-                                                "_meta": {"modelId": "chat"}})["sessionId"]
+                                                "_meta": {"modelId": "chat", "yoloMode": True}})["sessionId"]
 
             seen = set()
 
-            def turn(session, prompt, memory, recall=True, retain=True):
+            def check_cross(tags):
+                """所有补充查询必须由服务端先排除当前项目，使用相同的认证和事实范围。"""
+                for auth, query in hindsight.cross_requests:
+                    assert auth == f"Bearer {API_KEY}"
+                    assert query["tag_groups"] == [{"not": {"tags": tags, "match": "any_strict"}}], query
+                    assert "tags" not in query and "tags_match" not in query, query
+                    assert query["types"] == ["world", "experience", "observation"]
+                    assert "fixture-private" not in query["query"] and "client-secret" not in query["query"]
+
+            def turn(session, prompt, memory, recall=True, retain=True, cross=True):
                 """普通轮次按当前开关核对模型本轮内容及实际记忆读写。"""
                 model.requests.clear()
                 hindsight.requests.clear()
+                hindsight.cross_requests.clear()
                 hindsight.memory = memory
                 result = rpc.call("session/prompt", {"sessionId": session, "prompt": [
                     {"type": "text", "text": prompt + " api_key=fixture-private"}]})
@@ -169,12 +208,18 @@ def run_checks(exe, root, model, hindsight):
                     assert prompt in query["query"] and query["tags_match"] == "all_strict"
                     for secret in ("fixture-private", "HINDSIGHT_RECALL_", API_KEY):
                         assert secret not in json.dumps(query), f"召回出现额外内容：{secret}"
+                assert len(hindsight.cross_requests) == int(recall and cross), hindsight.cross_requests
+                if recall and cross:
+                    check_cross(query["tags"])
+                    extra = hindsight.cross_requests[0][1]
+                    assert extra["query"] == query["query"] and extra["budget"] == "low" and extra["max_tokens"] == 500
                 if not retain:
                     return None
                 save = hindsight.requests[-1][2]
                 assert save["async"] is True and len(save["items"]) == 1
                 item = save["items"][0]
                 assert len(item["tags"]) == 1, item
+                assert item["metadata"]["project_name"] in ("work", "other"), item["metadata"]
                 assert not recall or item["tags"] == query["tags"]
                 assert item["document_id"] not in seen
                 seen.add(item["document_id"])
@@ -204,12 +249,13 @@ def run_checks(exe, root, model, hindsight):
                 """命令轮次直接输出，不得请求模型或触发召回与保存。"""
                 model.requests.clear()
                 hindsight.requests.clear()
+                hindsight.cross_requests.clear()
                 hindsight.gets.clear()
                 rpc.notifications.clear()
                 result = rpc.call("session/prompt", {"sessionId": first, "prompt": [{"type": "text", "text": text}]})
                 assert result["stopReason"] == "end_turn", (text, result)
                 assert not model.requests, ("命令不应请求模型", text)
-                assert not hindsight.requests, ("命令不应读写记忆", text, hindsight.requests)
+                assert not hindsight.requests and not hindsight.cross_requests, ("命令不应读写记忆", text)
                 assert len(hindsight.gets) == int(expect_config), (text, hindsight.gets)
                 if expect_config:
                     path, auth = hindsight.gets[0]
@@ -226,8 +272,106 @@ def run_checks(exe, root, model, hindsight):
             assert tag == turn(first, "召回返回 503 时继续", None)
             other = root / "other"
             other.mkdir()
-            assert tag != turn(new_session(other), "另一项目没有记忆", "")
+            second = new_session(other)
+            second_tag = turn(second, "另一项目没有记忆", "")
+            assert tag != second_tag
             print("PASS: 原有逐轮召回、保存、脱敏、503 放行及项目隔离", flush=True)
+
+            def search_turn(session, queries, memory=""):
+                """经过真实工具发现与调用，检查下一次推理实际拿到的工具结果。"""
+                model.requests.clear()
+                hindsight.requests.clear()
+                hindsight.cross_requests.clear()
+                hindsight.memory = memory
+                model.turn += 1
+                model.calls = [("search_tool", {"query": "hindsight_recall"})] + [
+                    ("use_tool", {"tool_name": "hindsight__hindsight_recall", "tool_input": query})
+                    for query in queries]
+                result = rpc.call("session/prompt", {"sessionId": session, "prompt": [
+                    {"type": "text", "text": "查一下之前的方案"}]})
+                assert result["stopReason"] == "end_turn" and not model.calls, result
+                requests = [body for _, body in model.requests if body.get("model") == "chat-wire"]
+                assert len(requests) == len(queries) + 2, len(requests)
+                tools = [m["content"] for m in requests[-1]["messages"] if m["role"] == "tool"]
+                discovery, *answers = tools[-(len(queries) + 1):]
+                assert all(key in discovery for key in ("hindsight__hindsight_recall", "max_tokens", "scope")), discovery
+                assert all(auth == f"Bearer {API_KEY}" for _, auth, _ in hindsight.requests)
+                assert not any(secret in str(answers) for secret in (API_KEY, "server-secret")), answers
+                return answers
+
+            queries = [{"query": "主动搜索线索 token=client-secret"},
+                       {"query": "主动搜索细节", "budget": "high", "max_tokens": 1800}]
+            answers = search_turn(first, queries)
+            for answer, fact in zip(answers, ("ACTIVE_FIRST", "ACTIVE_SECOND"), strict=True):
+                assert answer.count(fact) == 1 and "<hindsight_memory>" in answer, answer
+            assert [path for path, _, _ in hindsight.requests] == [PATH + "/recall"] * 3 + [PATH], hindsight.requests
+            for (_, _, query), (budget, tokens) in zip(hindsight.requests, [("low", 1000), ("mid", 3000), ("high", 1800)]):
+                assert query["tags"] == tag and query["tags_match"] == "all_strict", query
+                assert query["types"] == ["world", "experience", "observation"]
+                assert query["budget"] == budget and query["max_tokens"] == tokens
+                assert "client-secret" not in query["query"]
+            saved = json.dumps(hindsight.requests[-1][2], ensure_ascii=False)
+            assert not any(text in saved for text in ("ACTIVE_", "主动搜索", "client-secret", "server-secret")), saved
+            print("PASS: 自动未命中后发现工具、连续主动搜索、预算、去重、脱敏及避免工具正文入库", flush=True)
+
+            # 先把重复、越界和无来源记录混入结果，验证过滤后再按当前项目优先去重、限条。
+            hindsight.other_memories = [
+                {"text": "BAD_CURRENT", "tags": tag}, {"text": "BAD_UNTAGGED"},
+                {"text": "BAD_MIXED", "tags": tag + second_tag}, {"text": "BAD_SCOPE", "tags": ["unrelated"]},
+                {"text": "HINDSIGHT_RECALL_COLD", "tags": second_tag},
+                {"text": "CROSS_ONE password=server-secret", "tags": second_tag, "metadata": {"project_name": "other"}},
+                {"text": "CROSS_ONE password=server-secret", "tags": second_tag},
+                {"text": "CROSS_TWO", "tags": second_tag}, {"text": "CROSS_THREE", "tags": second_tag},
+                {"text": "CROSS_FOUR", "tags": second_tag},
+            ]
+            scopes = [{"query": "主动搜索线索", "scope": scope} for scope in ("current", "others", "all")]
+            local, others, both = search_turn(first, scopes, "HINDSIGHT_RECALL_COLD")
+            messages = model.requests[0][1]["messages"]
+            last = max(i for i, message in enumerate(messages) if message["role"] == "assistant")
+            notes = json.dumps(messages[last + 1:], ensure_ascii=False)
+            assert notes.index("<current_project>") < notes.index("<other_projects>")
+            assert notes.count("HINDSIGHT_RECALL_COLD") == notes.count("CROSS_ONE") == 1, notes
+            assert "[other] CROSS_ONE" in notes and f"[项目 {second_tag[0][8:16]}] CROSS_TWO" in notes
+            assert "CROSS_THREE" in notes and "CROSS_FOUR" not in notes and "server-secret" not in notes
+            assert "ACTIVE_FIRST" in local and "CROSS_" not in local
+            assert "ACTIVE_FIRST" not in others and "CROSS_FOUR" in others
+            assert both.index("ACTIVE_FIRST") < both.index("CROSS_ONE") and "BAD_" not in notes + others + both
+            check_cross(tag)
+            assert [query["max_tokens"] for _, query in hindsight.cross_requests] == [500, 3000, 1000]
+            assert [query["max_tokens"] for route, _, query in hindsight.requests if route.endswith("/recall")] == [1000, 3000, 2000]
+            item = hindsight.requests[-1][2]["items"][0]
+            assert item["tags"] == tag and item["metadata"]["project_name"] == "work" and "CROSS_" not in str(item)
+            assert "跨项目关闭" in command("/hindsight cross off")
+            local, *blocked = search_turn(first, scopes)
+            assert "ACTIVE_FIRST" in local and all("跨项目检索已关闭" in answer for answer in blocked)
+            assert not hindsight.cross_requests and len(hindsight.requests) == 3
+            hindsight.other_memories = []
+            turn(second, "另一会话继续跨项目", "HINDSIGHT_RECALL_OTHER")
+            assert "跨项目开启" in command("/hindsight cross on")
+            hindsight.other_memories = None
+            partial = search_turn(first, scopes[2:])[0]
+            assert "ACTIVE_FIRST" in partial and "其他项目检索失败" in partial and "fixture cross unavailable" not in partial
+            hindsight.other_memories = []
+            print("PASS: 默认跨项目、当前项目优先、来源与去重、三种范围、独立开关、单路故障和写入归属", flush=True)
+
+            # 空结果可继续换词，服务失败只能给出脱敏错误。模型不能覆盖项目标签。
+            answers = search_turn(second, [{"query": "空结果"}, {"query": "尝试跨项目", "tags": tag}])
+            assert "没有匹配" in answers[0] and "ACTIVE_" not in answers[1], answers
+            assert [route for route, _, _ in hindsight.requests] == [PATH + "/recall"] * 2 + [PATH]
+            failure = search_turn(second, [{"query": "服务故障"}], None)[0]
+            assert "HTTP 503" in failure and "fixture recall unavailable" not in failure, failure
+            config_path = home / "hindsight.json"
+            original = config_path.read_text(encoding="utf-8")
+            config_path.write_text(json.dumps({**json.loads(original), "crossProject": {"autoRecall": False}}), encoding="utf-8")
+            search_turn(first, scopes[1:2])
+            assert len(hindsight.cross_requests) == 1 and hindsight.cross_requests[0][1]["query"] == "主动搜索线索"
+            config_path.write_text(json.dumps({**json.loads(original), "crossProject": {"enabled": False}}), encoding="utf-8")
+            turn(second, "默认只搜本项目", "HINDSIGHT_RECALL_LOCAL", cross=False)
+            config_path.write_text(json.dumps({**json.loads(original), "enabled": False}), encoding="utf-8")
+            denied = search_turn(first, queries[:1])
+            assert "已关闭" in denied[0] and not hindsight.requests and not hindsight.cross_requests, denied
+            config_path.write_text(original, encoding="utf-8")
+            print("PASS: 主动搜索空结果、拒绝自定义标签、503 脱敏、跨项目配置和全局禁用", flush=True)
 
             status = command("/hindsight status", expect_config=True)
             assert all(word in status for word in ("coding", "连接：正常", "召回开启", "保存开启")), status
@@ -244,9 +388,16 @@ def run_checks(exe, root, model, hindsight):
             turn(first, "恢复后继续逐轮记忆", "HINDSIGHT_RECALL_ON")
             command("/hindsight recall off")
             turn(first, "关闭召回仍保存", "HINDSIGHT_RECALL_PAUSED", recall=False, retain=True)
+            denied = search_turn(first, queries[:1])
+            assert "未开启" in denied[0] and [path for path, _, _ in hindsight.requests] == [PATH], denied
+            assert "ACTIVE_FIRST" in search_turn(second, queries[:1])[0]
+            assert hindsight.requests[1][2]["tags"] == second_tag, hindsight.requests
             command("/hindsight recall on")
             command("/hindsight retain off")
             turn(first, "关闭保存仍召回", "HINDSIGHT_RECALL_KEPT", recall=True, retain=False)
+            assert "ACTIVE_FIRST" in search_turn(first, queries[:1], "HINDSIGHT_RECALL_BOTH")[0]
+            assert [path for path, _, _ in hindsight.requests] == [PATH + "/recall"] * 2, hindsight.requests
+            assert not list((home / "hindsight-pending").glob("*.json"))
             assert "保存开启" in command("/hindsight retain on")
             command("/hindsight on")
             print("PASS: Hindsight 命令直接输出、开关、部分开关及会话隔离", flush=True)
@@ -300,11 +451,15 @@ def main():
     exe = Path(parser.parse_args().exe).resolve()
     if not exe.is_file() or "debug" in (part.lower() for part in exe.parts):
         parser.error("请指定已构建的 Release 程序")
-    with ThreadingHTTPServer(("127.0.0.1", 0), FAST.Upstream) as model, \
+    with ThreadingHTTPServer(("127.0.0.1", 0), Model) as model, \
             ThreadingHTTPServer(("127.0.0.1", 0), Hindsight) as hindsight:
         for server in (model, hindsight):
             server.requests = []
             threading.Thread(target=server.serve_forever, daemon=True).start()
+        model.calls = []
+        model.turn = 0
+        hindsight.cross_requests = []
+        hindsight.other_memories = []
         hindsight.gets = []
         hindsight.config_status = 200
         try:

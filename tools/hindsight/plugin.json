@@ -1,12 +1,18 @@
 {
   "name": "hindsight",
-  "version": "1.2.0",
-  "description": "在真人输入前召回项目记忆，在回答结束后将本轮对话交给自部署 Hindsight。",
+  "version": "1.4.0",
+  "description": "优先召回当前项目记忆，支持跨项目补充和模型主动检索，按当前项目保存对话。",
+  "mcpServers": {
+    "hindsight": {
+      "command": "node",
+      "args": ["${GROK_PLUGIN_ROOT}/mcp.cjs"]
+    }
+  },
   "scriptCommands": [
     {
       "name": "hindsight",
-      "description": "管理当前会话的 Hindsight 记忆召回和保存",
-      "argumentHint": "[on|off|status|recall on|off|retain on|off]",
+      "description": "管理当前会话的 Hindsight 召回、跨项目检索和保存",
+      "argumentHint": "[on|off|status|recall on|off|retain on|off|cross on|off]",
       "command": "node",
       "args": ["${GROK_PLUGIN_ROOT}/commands/hindsight.cjs"]
     }

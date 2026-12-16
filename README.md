@@ -50,11 +50,24 @@ for the version of the code present in this tree.
   "apiKey": "你的服务密钥",
   "bankId": "coding",
   "autoRecall": true,
-  "autoRetain": true
+  "autoRetain": true,
+  "crossProject": {
+    "enabled": true,
+    "autoRecall": true,
+    "maxResults": 3,
+    "maxTokens": 500
+  }
 }
 ```
 
-每次真人发言前查询当前项目记忆，纯聊天也生效。每轮正常结束后提交用户文字、工具名摘要及最终回复（最多 32768 字符），由服务器异步提取。相同 Git 远端的项目共用标签；没有远端时按工作区路径隔离。默认不导入旧对话和 Git 历史。服务超时或失败时继续对话，该次失败的写入不补传。
+**从 v1.4.0 起，默认开启同一记忆库内的跨项目检索。** 升级时将整个插件目录复制到安装位置并重启 Grok。旧配置省略 `crossProject` 时也会采用上面的默认值。需要严格隔离的项目可使用独立记忆库。
+
+- **自动召回**会在每次真人发言时并行查询两组记忆。当前项目排在前面，最多 8 条，预算 1000 token。其他项目默认补充 3 条，预算 500 token，由 `crossProject.maxResults` 和 `crossProject.maxTokens` 调整。相同内容优先保留当前项目的记录。
+- **主动搜索**由模型按需调用插件自带的只读工具 `hindsight_recall`。`scope` 默认是 `current`（当前项目），也可选 `others`（其他项目）或 `all`（两组都查，当前项目优先）。例如，可以问「其他项目以前怎么解决 Windows 后台启动崩溃的？」模型可根据线索继续查询，每次将搜索词发送给 Hindsight。
+
+`autoRecall` 控制两种检索。只想在模型主动搜索时参考其他项目，可将 `crossProject.autoRecall` 设为 `false`。希望新会话默认只查当前项目，可将 `crossProject.enabled` 设为 `false`。跨项目结果会标注项目名，缺少名称时显示标签短码。无法确认项目归属的记录会从补充结果中排除。
+
+**新记忆始终保存到当前项目。** 相同 Git 远端的项目共用标签，没有远端时按工作区路径区分。开启 `autoRetain` 后，每轮正常结束时插件提交用户文字、工具名摘要及最终回复（最多 32768 字符），并附上项目名，由服务器异步提取。默认不导入旧对话和 Git 历史。服务超时或失败时继续对话，该次失败的写入不补传。
 
 插件会提示模型先判断记忆是否相关，采用时用「🧠 来自历史记忆：」标明依据。服务刚启动时首次召回可能较慢，插件最多等待 5 秒。自部署的 CPU 环境可在服务端设置 `HINDSIGHT_API_RERANKER_PROVIDER=rrf`，按多路检索结果的排名融合候选。此设置对该服务的全部记忆库生效。
 
@@ -64,11 +77,12 @@ for the version of the code present in this tree.
 
 | 命令 | 用途 |
 | --- | --- |
-| `/hindsight` | 任一项开启时全部关闭，两项均关闭时全部开启 |
+| `/hindsight` | 召回和保存任一开启时同时关闭，两项均关闭时同时开启，保留跨项目偏好 |
 | `/hindsight on`、`/hindsight off` | 同时开启或关闭召回和保存 |
-| `/hindsight recall on`、`/hindsight recall off` | 单独控制输入前召回 |
+| `/hindsight recall on`、`/hindsight recall off` | 同时控制自动召回和模型主动搜索 |
 | `/hindsight retain on`、`/hindsight retain off` | 单独控制回答后保存 |
-| `/hindsight status` | 显示两项开关和记忆库名称，并只读检查连接 |
+| `/hindsight cross on`、`/hindsight cross off` | 在当前会话开启或关闭跨项目检索，关闭后仅查询当前项目 |
+| `/hindsight status` | 显示召回、保存、跨项目开关和记忆库名称，并只读检查连接 |
 
 例如，想继续参考已有记忆，同时暂停保存新对话，可输入 `/hindsight retain off`。已召回的内容仍属于当前对话上下文。`/memory` 管理 Grok 内置记忆；在 `/plugins` 中停用 Hindsight 后，它的命令会随插件一起移除。
 
