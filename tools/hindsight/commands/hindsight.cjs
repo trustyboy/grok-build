@@ -35,7 +35,7 @@ async function main() {
   if (config.enabled === false) return `${identity} · 全局已禁用，召回、保存和跨项目检索均关闭，连接未检查。`;
   if (!config.apiUrl || !config.apiKey) return 'Hindsight：请在 hindsight.json 中填写 apiUrl 和 apiKey。';
   if (args === 'status') {
-    return `${identity} · 连接：${await connection(config)}\n${summary(recall, retain, cross, config)}召回开关同时控制自动召回和模型主动搜索。`;
+    return `${identity} · 连接：${await connection(config)}\n${summary(recall, retain, cross, config)}召回开关控制自动召回和主动搜索，保存开关控制自动保存和模型写入。`;
   }
   if (!process.env.GROK_PLUGIN_SESSION_DIR) return 'Hindsight：当前会话目录不可用。';
   const [action, value] = args.split(' ');

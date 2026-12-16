@@ -18,14 +18,14 @@ function configuration() {
   return JSON.parse(fs.readFileSync(path.join(home, 'hindsight.json'), 'utf8'));
 }
 
-// 会话只覆盖三项开关，已有配置默认允许同库跨项目检索。
+// 会话开关覆盖配置。关闭保存会同时暂停模型写入。
 function settings() {
   const config = configuration();
   const overrides = file && fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : {};
   return {
     config, overrides,
-    recall: overrides.recall ?? (config.autoRecall !== false),
     retain: overrides.retain ?? (config.autoRetain !== false),
+    recall: overrides.recall ?? (config.autoRecall !== false),
     cross: overrides.cross ?? (config.crossProject?.enabled !== false),
   };
 }
@@ -37,14 +37,14 @@ function save({ recall, retain, cross }) {
   fs.renameSync(temp, file);
 }
 
-// 仅允许显式状态查询读取库配置，禁止重定向转送凭据或会话内容。
-async function request(config, route, payload) {
+// 主动写入等待服务端完成提取。自动保存、状态检查和普通召回沿用原超时。
+async function request(config, route, payload, method = payload ? 'POST' : 'GET') {
   const base = config.apiUrl.replace(/\/+$/, '');
   const bank = encodeURIComponent(config.bankId || 'coding');
-  // 服务冷启动后的首次向量检索可能超过 3 秒；状态检查和异步保存沿用短超时。
-  const timeoutMs = route === '/memories/recall' ? 5000 : 2500;
+  const syncWrite = payload?.async === false || method === 'PATCH' || method === 'DELETE';
+  const timeoutMs = syncWrite ? 30000 : route === '/memories/recall' ? 5000 : 2500;
   const res = await fetch(`${base}/v1/default/banks/${bank}${route}`, {
-    method: payload ? 'POST' : 'GET', redirect: 'error', signal: AbortSignal.timeout(timeoutMs),
+    method, redirect: 'error', signal: AbortSignal.timeout(timeoutMs),
     headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${config.apiKey}` },
     body: JSON.stringify(payload),
   });

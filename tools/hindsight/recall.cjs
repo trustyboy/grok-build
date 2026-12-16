@@ -149,4 +149,4 @@ async function recall(config, query, { tag, device }, scope, options) {
   ].join('\n');
 }
 
-module.exports = { clean, deviceName, deviceTag, recall };
+module.exports = { clean, deviceName, deviceTag, deviceLabel, deviceQueries, memoryNote, recall };

@@ -228,9 +228,10 @@ if ($LASTEXITCODE -ne 0) { throw "hkh-win Release 构建失败，SSH 退出码�
 - `UserPromptSubmit` 的命令及 HTTP 放行结果支持 `hookSpecificOutput.additionalContext`。`turn.rs` 仅在顶层真人输入时按序注入独立的 `wrap_hook_note`，保留门禁、回显与 `UserPromptTransform` 的原有顺序。`isHumanPrompt` 用于排除后台唤醒及子代理。
 - 插件源码 `tools/hindsight`，安装到 `$GROK_HOME/plugins/hindsight`，连接凭据仅放用户目录 `hindsight.json`。保存按 `sessionId` 和 `promptId` 配对，写入当前项目和设备标签及 `metadata.project_name/device_name`，禁止带入工具正文、召回提醒和系统提示词。Release 后运行 `python -B tools/test-hindsight.py`。
 - `/hindsight` 与钩子共用 `session.cjs`，会话覆盖 `recall/retain/cross`。`enabled: false` 优先。跨项目默认开启，`crossProject.autoRecall: false` 仅暂停自动补充。`status` 只读查询库配置并显示设备名。
-- `plugin.json` 内联注册只读 MCP `hindsight_recall`。`mcp.cjs` 由宿主 `GROK_SESSION_ID` 读取本轮 `hindsight-pending` 的项目标签、设备名和开关，模型只能选 `current`（默认）、`others`、`all`。关闭保存时不落盘用户文字，停止、取消和失败时按轮次清除。
+- `plugin.json` 注册 `mcp.cjs`。按宿主 `GROK_SESSION_ID` 读取真人轮次 `hindsight-pending` 的项目、设备和开关，关闭保存时不落盘用户文字。停止、取消和失败按轮次清除。
+- `hindsight_retain` 同步保存单条 `grok-manual-` 文档并读回原文。`hindsight_recall(for_edit=true)` 只查当前项目，`manage.cjs` 在 `hindsight_update/delete` 前复核本轮引用、来源和版本。只允许替换或删除独立主动文档，自动事实仅按 ID 修改或归档。主动管理轮次跳过 Stop 保存，避免重复和重新写入。
 - `recall.cjs` 用 `device.name` 或主机名的小写值计算独立设备标签。当前项目用 `all_strict`，其他项目用 `tag_groups.not` 排除当前项目并核对归属。每个范围并行查本机和非本机，共享预算，先项目后设备排序去重。旧记录按未知设备保留，单路故障保留其余结果。
-- 当前服务使用 RRF，插件保留三类事实及服务端顺序。召回等待 5 秒，提交钩子上限 8 秒，保存和连接检查沿用 2.5 秒。`<hindsight_memory>` 和独立的记忆来源行禁止再次入库。
+- 当前服务使用 RRF，插件保留三类事实及服务端顺序。召回等待 5 秒，提交钩子上限 8 秒，自动保存和连接检查沿用 2.5 秒，主动写入超时 30 秒。`<hindsight_memory>` 和独立的记忆来源行禁止再次入库。
 
 ## 插件系统（vision-bridge）
 

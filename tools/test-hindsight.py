@@ -5,6 +5,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import socket
 import subprocess
@@ -12,6 +13,7 @@ import sys
 import tempfile
 import threading
 import time
+import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 
@@ -22,7 +24,9 @@ FAST = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(FAST)
 API_KEY = "test-hindsight"
 PATH = "/v1/default/banks/coding/memories"
+DOCS_PATH = "/v1/default/banks/coding/documents"
 CONFIG_PATH = "/v1/default/banks/coding/config"
+REF_PATTERN = re.compile(r"ref=([a-f0-9]{16})")
 # 临时插件验证通用机制，包含异常退出和输出超限。
 FIXTURE_SCRIPT = """'use strict';
 // 读取统一标准输入，校验会话字段后原样回显文字参数。
@@ -72,6 +76,9 @@ class Model(FAST.Upstream):
         payload = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
         self.server.requests.append((self.path, payload))
         name, arguments = self.server.calls.pop(0)
+        # 动态参数允许模型从上一条工具结果中读取插件返回的本轮 ref。
+        if callable(arguments):
+            arguments = arguments(payload["messages"])
         call = {"index": 0, "id": f"call_{self.server.turn}_{len(self.server.requests)}", "type": "function",
                 "function": {"name": name, "arguments": json.dumps(arguments)}}
         chunk = {"id": "fixture", "object": "chat.completion.chunk", "created": 1, "model": payload["model"],
@@ -83,6 +90,28 @@ class Model(FAST.Upstream):
 def device_tag(name):
     """依据独立的设备名计算预期标签，不复用插件的实现。"""
     return "device:" + hashlib.sha256(name.lower().encode()).hexdigest()[:24]
+
+
+def tool_text(message):
+    """提取工具消息文本，供假模型读取前一步返回的引用。"""
+    content = message.get("content")
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        return "".join(part.get("text", "") for part in content if isinstance(part, dict))
+    return json.dumps(content, ensure_ascii=False)
+
+
+def find_ref(messages, marker):
+    """按目标文本定位上一条工具结果中插件返回的本轮 ref。"""
+    for message in reversed(messages):
+        if message.get("role") != "tool":
+            continue
+        for line in tool_text(message).splitlines():
+            match = REF_PATTERN.search(line) if marker in line else None
+            if match:
+                return match.group(1)
+    raise AssertionError("工具结果中没有目标引用：" + marker)
 
 
 class Hindsight(BaseHTTPRequestHandler):
@@ -101,17 +130,37 @@ class Hindsight(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def do_GET(self):
-        """只有状态命令读取记忆库配置，其余路径不会被误当成成功。"""
-        self.server.gets.append((self.path, self.headers.get("Authorization")))
-        if self.path != CONFIG_PATH:
-            self.send_error(404)
+        """状态命令读取配置，管理工具读取独立文档或自动事实以核对目标。"""
+        auth = self.headers.get("Authorization")
+        self.server.ops.append(("GET", self.path, auth, None))
+        if self.path == CONFIG_PATH:
+            self.server.gets.append((self.path, auth))
+            self.respond(self.server.config_status, {"bank_id": "coding"})
             return
-        self.respond(self.server.config_status, {"bank_id": "coding"})
+        if self.path.startswith(DOCS_PATH + "/"):
+            doc = self.server.documents.get(self.path[len(DOCS_PATH) + 1:])
+            if doc is None:
+                self.send_error(404)
+            else:
+                self.respond(200, doc)
+            return
+        if self.path.startswith(PATH + "/"):
+            fact = self.server.facts.get(self.path[len(PATH) + 1:])
+            if fact is None:
+                self.send_error(404)
+            else:
+                self.respond(200, fact)
+            return
+        self.send_error(404)
 
     def do_POST(self):
-        """召回与保存共用一条通道，按路径区分并保留鉴权。"""
+        """召回、同步主动保存与普通轮次保存共用入口，按路径和载荷区分。"""
         payload = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         auth = self.headers.get("Authorization")
+        self.server.ops.append(("POST", self.path, auth, payload))
+        if self.path == PATH + "/recall" and payload.get("types") == ["world", "experience"]:
+            self.manage_recall(payload)
+            return
         if self.path == PATH + "/recall" and "tag_groups" in payload:
             # 每个项目范围分别记录本机和其他设备的请求，忽略并发到达顺序。
             project, device = payload["tag_groups"]
@@ -144,9 +193,75 @@ class Hindsight(BaseHTTPRequestHandler):
                 time.sleep(3.3)
             self.respond(200, {"results": [{"text": self.server.memory, "tags": payload["tags"]}] if self.server.memory else []})
         elif self.path == PATH:
-            self.respond(200, {"success": True})
+            if payload.get("async") is False:
+                items = payload.get("items") or []
+                for item in items:
+                    self.store_document(item)
+                self.respond(200, {"success": True, "async": False, "items_count": len(items), "bank_id": "coding"})
+            else:
+                self.respond(200, {"success": True})
         else:
             self.send_error(404)
+
+    def do_DELETE(self):
+        """删除插件主动保存的独立文档。"""
+        auth = self.headers.get("Authorization")
+        self.server.ops.append(("DELETE", self.path, auth, None))
+        doc_id = self.path[len(DOCS_PATH) + 1:] if self.path.startswith(DOCS_PATH + "/") else None
+        if doc_id not in self.server.documents:
+            self.send_error(404)
+            return
+        del self.server.documents[doc_id]
+        self.server.doc_ids.pop(doc_id, None)
+        self.respond(200, {"success": True, "document_id": doc_id, "memory_units_deleted": 1, "message": "ok"})
+
+    def do_PATCH(self):
+        """修改或归档自动提取的普通事实，并返回更新后的记录。"""
+        payload = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        auth = self.headers.get("Authorization")
+        self.server.ops.append(("PATCH", self.path, auth, payload))
+        fact_id = self.path[len(PATH) + 1:] if self.path.startswith(PATH + "/") else None
+        fact = self.server.facts.get(fact_id)
+        if fact is None:
+            self.send_error(404)
+            return
+        if "text" in payload:
+            fact["text"] = payload["text"]
+        elif payload.get("state") == "invalidated":
+            fact["state"] = "invalidated"
+        else:
+            self.send_error(400)
+            return
+        self.respond(200, dict(fact))
+
+    def store_document(self, item):
+        """保存同步写入的独立文档原文与归属，供后续读取和查询核对。"""
+        doc_id = item["document_id"]
+        self.server.documents[doc_id] = {
+            "id": doc_id, "tags": item["tags"], "document_metadata": dict(item["metadata"]),
+            "original_text": item["content"], "memory_unit_count": 1, "bank_id": "coding",
+        }
+        self.server.doc_ids.setdefault(doc_id, str(uuid.uuid5(uuid.NAMESPACE_URL, doc_id)))
+
+    def manage_recall(self, payload):
+        """管理查询仅返回当前项目和对应设备的本机/其他设备原始记录。"""
+        local = "tags" in payload
+        if local:
+            project, device = payload["tags"][0], payload["tags"][1]
+        else:
+            project = payload["tag_groups"][0]["tags"][0]
+            device = payload["tag_groups"][1]["not"]["tags"][0]
+        records = []
+        for doc in self.server.documents.values():
+            if project in doc["tags"] and (device in doc["tags"]) == local:
+                records.append({"id": self.server.doc_ids[doc["id"]], "type": "world",
+                                "document_id": doc["id"], "tags": doc["tags"], "text": doc["original_text"]})
+        for fact in self.server.facts.values():
+            if fact["state"] == "valid" and project in fact["tags"] and (device in fact["tags"]) == local:
+                records.append({key: fact[key] for key in ("id", "type", "document_id", "tags", "text")})
+        if local:
+            records.extend(self.server.manage_extra)
+        self.respond(200, {"results": records})
 
 
 def run_checks(exe, root, model, hindsight):
@@ -488,6 +603,180 @@ def run_checks(exe, root, model, hindsight):
             command("/hindsight on")
             print("PASS: Hindsight 命令直接输出、开关、部分开关及会话隔离", flush=True)
 
+            # 主动记忆管理：真实工具发现、for_edit 引用、同步 CRUD 与自动事实归档。
+            def manage_turn(session, calls, prompt="管理记忆"):
+                """执行显式管理轮次，核对工具发现、调用结果与跳过 Stop 自动保存。"""
+                model.requests.clear()
+                hindsight.requests.clear()
+                hindsight.cross_requests.clear()
+                hindsight.remote_requests.clear()
+                hindsight.ops.clear()
+                hindsight.memory = ""
+                model.turn += 1
+                model.calls = [("search_tool", {"query": "hindsight"}), *calls]
+                result = rpc.call("session/prompt", {"sessionId": session, "prompt": [
+                    {"type": "text", "text": prompt}]})
+                assert result["stopReason"] == "end_turn" and not model.calls, result
+                requests = [body for _, body in model.requests if body.get("model") == "chat-wire"]
+                assert len(requests) == len(calls) + 2, len(requests)
+                tools = [tool_text(message) for message in requests[-1]["messages"] if message["role"] == "tool"]
+                discovery, *answers = tools[-(len(calls) + 1):]
+                for name in ("recall", "retain", "update", "delete"):
+                    assert f"hindsight__hindsight_{name}" in discovery, discovery
+                assert not [op for op in hindsight.ops if op[0] == "POST" and op[1] == PATH
+                            and op[3].get("async") is True], "显式管理轮次仍执行了 Stop 自动保存"
+                assert all(auth == f"Bearer {API_KEY}" for _, _, auth, _ in hindsight.ops), hindsight.ops
+                assert API_KEY not in "".join(answers), answers
+                assert not list((home / "hindsight-pending").glob("*.json")), "管理轮次后残留待保存输入"
+                return answers
+
+            # 写：同步保存一条独立记忆，检查载荷、归属、脱敏和文档校验。
+            secret = "偏好：部署目录用 /srv/grok，password=fixture-private"
+            answers = manage_turn(first, [
+                ("use_tool", {"tool_name": "hindsight__hindsight_retain", "tool_input": {"content": secret}}),
+            ])
+            assert "已保存当前项目记忆" in answers[0] and "fixture-private" not in answers[0], answers[0]
+            assert "[已隐藏]" in answers[0], answers[0]
+            writes = [body for method, path, _, body in hindsight.ops
+                      if method == "POST" and path == PATH and body.get("async") is False]
+            assert len(writes) == 1 and writes[0]["async"] is False and len(writes[0]["items"]) == 1, writes
+            item = writes[0]["items"][0]
+            assert re.fullmatch(r"grok-manual-[a-f0-9]{64}", item["document_id"]), item
+            assert item["tags"] == tag + [local_device] and item["observation_scopes"] == "combined", item
+            assert item["metadata"]["source"] == "grok-build" and item["metadata"]["project_name"] == "work", item
+            assert item["metadata"]["device_name"].lower() == hostname.lower(), item
+            assert item["content"] == "偏好：部署目录用 /srv/grok，password=[已隐藏]", item
+            assert "fixture-private" not in json.dumps(hindsight.ops, ensure_ascii=False)
+            document = item["document_id"]
+            assert hindsight.documents[document]["original_text"] == item["content"]
+            assert any(method == "GET" and path == DOCS_PATH + "/" + document
+                       for method, path, _, _ in hindsight.ops), hindsight.ops
+            print("PASS: 主动保存独立记忆、同步载荷、文档校验、脱敏及跳过自动保存", flush=True)
+
+            # 查改：for_edit 仅查当前项目原始记忆，读取本轮 ref 后整份替换。
+            answers = manage_turn(first, [
+                ("use_tool", {"tool_name": "hindsight__hindsight_recall",
+                              "tool_input": {"query": "部署目录", "for_edit": True}}),
+                ("use_tool", lambda messages: {
+                    "tool_name": "hindsight__hindsight_update",
+                    "tool_input": {"ref": find_ref(messages, "部署目录用"),
+                                   "content": "偏好：部署目录改用 /opt/grok"}}),
+            ])
+            rows = [line for line in answers[0].splitlines() if "ref=" in line]
+            assert len(rows) == 1 and "独立记忆" in rows[0] and "部署目录用" in rows[0], answers[0]
+            assert REF_PATTERN.search(rows[0]).group(1) == find_ref(model.requests[-1][1]["messages"], "部署目录用")
+            assert "已修改" in answers[1] and "/opt/grok" in answers[1], answers[1]
+            manage_posts = [body for method, path, _, body in hindsight.ops
+                            if method == "POST" and path == PATH + "/recall"
+                            and body.get("types") == ["world", "experience"]]
+            assert len(manage_posts) == 2, manage_posts
+            for body in manage_posts:
+                assert body["query"] == "部署目录" and body["budget"] == "mid" and body["max_tokens"] == 1500, body
+            assert any(body.get("tags") == tag + [local_device] and body.get("tags_match") == "all_strict"
+                       for body in manage_posts), manage_posts
+            assert any(body.get("tag_groups") == [
+                {"tags": tag, "match": "all_strict"},
+                {"not": {"tags": [local_device], "match": "any_strict"}}] for body in manage_posts), manage_posts
+            updates = [body for method, path, _, body in hindsight.ops
+                       if method == "POST" and path == PATH and body.get("async") is False]
+            assert len(updates) == 1, hindsight.ops
+            updated = updates[0]["items"][0]
+            assert updated["document_id"] == document and updated["update_mode"] == "replace", updated
+            assert updated["content"] == "偏好：部署目录改用 /opt/grok", updated
+            assert updated["tags"] == tag + [local_device] and updated["metadata"]["source"] == "grok-build", updated
+            assert hindsight.documents[document]["original_text"] == updated["content"]
+            work_ref = rows[0].split("ref=")[1][:16]
+            print("PASS: for_edit 仅查当前项目引用、独立文档替换与再次校验", flush=True)
+
+            # 查删：新轮次重新查询 ref 后删除独立文档。
+            answers = manage_turn(first, [
+                ("use_tool", {"tool_name": "hindsight__hindsight_recall",
+                              "tool_input": {"query": "部署目录", "for_edit": True}}),
+                ("use_tool", lambda messages: {
+                    "tool_name": "hindsight__hindsight_delete",
+                    "tool_input": {"ref": find_ref(messages, "改用 /opt/grok")}}),
+            ])
+            assert "改用 /opt/grok" in answers[0] and "ref=" in answers[0], answers[0]
+            assert "已删除" in answers[1], answers[1]
+            assert [path for method, path, _, _ in hindsight.ops if method == "DELETE"] == [DOCS_PATH + "/" + document]
+            assert document not in hindsight.documents and document not in hindsight.doc_ids
+            print("PASS: 独立记忆删除与文档移除", flush=True)
+
+            # 自动事实归档：PATCH state=invalidated 并读取归档后事实核对。
+            fact_id, auto_document = "11111111-1111-4111-8111-111111111111", "grok-" + "a" * 64
+            hindsight.facts[fact_id] = {
+                "id": fact_id, "type": "world", "document_id": auto_document, "tags": tag + [local_device],
+                "text": "自动事实：发布前先运行回归脚本", "state": "valid",
+            }
+            answers = manage_turn(first, [
+                ("use_tool", {"tool_name": "hindsight__hindsight_recall",
+                              "tool_input": {"query": "回归脚本", "for_edit": True}}),
+                ("use_tool", lambda messages: {
+                    "tool_name": "hindsight__hindsight_delete",
+                    "tool_input": {"ref": find_ref(messages, "自动事实")}}),
+            ])
+            assert "自动事实" in answers[0] and "ref=" in answers[0], answers[0]
+            assert "已归档" in answers[1], answers[1]
+            assert [(path, body) for method, path, _, body in hindsight.ops if method == "PATCH"] == [
+                (PATH + "/" + fact_id, {"state": "invalidated"})], hindsight.ops
+            assert hindsight.facts[fact_id]["state"] == "invalidated"
+            print("PASS: 自动事实归档为 invalidated 并核对结果", flush=True)
+
+            # 跨项目拒绝：其他项目会话不能查询或操作当前项目外的 ref。
+            foreign_doc = "grok-manual-" + "b" * 64
+            foreign_memory = str(uuid.uuid5(uuid.NAMESPACE_URL, foreign_doc))
+            hindsight.documents[foreign_doc] = {
+                "id": foreign_doc, "tags": tag + [local_device],
+                "document_metadata": {"source": "grok-build", "project_name": "work", "device_name": hostname},
+                "original_text": "工作项目专属记忆：仅本项目可见", "memory_unit_count": 1, "bank_id": "coding",
+            }
+            hindsight.doc_ids[foreign_doc] = foreign_memory
+            hindsight.manage_extra = [{"id": foreign_memory, "type": "world", "document_id": foreign_doc,
+                                       "tags": tag + [local_device], "text": "工作项目专属记忆：仅本项目可见"}]
+            answers = manage_turn(second, [
+                ("use_tool", {"tool_name": "hindsight__hindsight_recall",
+                              "tool_input": {"query": "工作项目专属记忆", "for_edit": True, "scope": "all"}}),
+                ("use_tool", {"tool_name": "hindsight__hindsight_recall",
+                              "tool_input": {"query": "工作项目专属记忆", "for_edit": True}}),
+                ("use_tool", {"tool_name": "hindsight__hindsight_delete", "tool_input": {"ref": work_ref}}),
+            ])
+            assert "只可管理当前项目记忆" in answers[0], answers[0]
+            assert "没有匹配" in answers[1] and "工作项目专属记忆" not in answers[1], answers[1]
+            assert "操作未确认" in answers[2], answers[2]
+            manage_posts = [body for method, path, _, body in hindsight.ops
+                            if method == "POST" and path == PATH + "/recall"
+                            and body.get("types") == ["world", "experience"]]
+            assert len(manage_posts) == 2, manage_posts
+            assert any(body.get("tags") == second_tag + [local_device] for body in manage_posts), manage_posts
+            assert any(body.get("tag_groups") == [
+                {"tags": second_tag, "match": "all_strict"},
+                {"not": {"tags": [local_device], "match": "any_strict"}}] for body in manage_posts), manage_posts
+            assert not [op for op in hindsight.ops if op[0] in ("DELETE", "PATCH")]
+            assert not [op for op in hindsight.ops if op[0] == "GET" and foreign_doc in op[1]]
+            assert foreign_doc in hindsight.documents
+            hindsight.manage_extra = []
+            print("PASS: 跨项目 for_edit 与旧引用拒绝，其他项目文档不被读取或修改", flush=True)
+
+            # 会话关闭保存后，主动写入与 for_edit 都被拒绝且不访问服务数据接口。
+            assert "保存关闭" in command("/hindsight retain off")
+            before_docs = dict(hindsight.documents)
+            answers = manage_turn(first, [
+                ("use_tool", {"tool_name": "hindsight__hindsight_retain",
+                              "tool_input": {"content": "不应写入的主动记忆"}}),
+                ("use_tool", {"tool_name": "hindsight__hindsight_recall",
+                              "tool_input": {"query": "部署目录", "for_edit": True}}),
+            ])
+            assert "本轮记忆保存已关闭" in answers[0], answers[0]
+            assert "本轮记忆保存已关闭" in answers[1], answers[1]
+            assert hindsight.documents == before_docs, "关闭保存后仍修改了文档"
+            assert not [op for op in hindsight.ops if op[0] in ("GET", "PATCH", "DELETE")
+                        or (op[0] == "POST" and op[1] == PATH)], hindsight.ops
+            assert not [body for method, path, _, body in hindsight.ops
+                        if method == "POST" and path == PATH + "/recall"
+                        and body.get("types") == ["world", "experience"]]
+            assert "保存开启" in command("/hindsight retain on")
+            print("PASS: 会话 retain off 拒绝主动保存和 for_edit", flush=True)
+
             # commands/list 直接返回命令清单，没有普通扩展的 result 包装。
             catalog = rpc.call("_x.ai/commands/list", {"cwd": str(cwd)})
             assert "hindsight" in {item["name"] for item in catalog["commands"]}
@@ -551,6 +840,11 @@ def main():
         hindsight.other_memories = []
         hindsight.gets = []
         hindsight.config_status = 200
+        hindsight.ops = []
+        hindsight.documents = {}
+        hindsight.doc_ids = {}
+        hindsight.facts = {}
+        hindsight.manage_extra = []
         try:
             with tempfile.TemporaryDirectory(prefix="grok-hindsight-") as root:
                 run_checks(exe, Path(root), model, hindsight)

@@ -1,7 +1,7 @@
 {
   "name": "hindsight",
-  "version": "1.5.0",
-  "description": "按项目和设备保存对话，自动召回和主动搜索时优先当前项目及本机记忆。",
+  "version": "1.6.0",
+  "description": "按项目和设备保存和召回记忆，支持模型检索及用户指定的单条记忆管理。",
   "mcpServers": {
     "hindsight": {
       "command": "node",
@@ -11,7 +11,7 @@
   "scriptCommands": [
     {
       "name": "hindsight",
-      "description": "管理当前会话的 Hindsight 召回、跨项目检索和保存",
+      "description": "管理当前会话的记忆召回、跨项目检索、保存和主动写入",
       "argumentHint": "[on|off|status|recall on|off|retain on|off|cross on|off]",
       "command": "node",
       "args": ["${GROK_PLUGIN_ROOT}/commands/hindsight.cjs"]

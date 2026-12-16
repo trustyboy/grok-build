@@ -78,7 +78,7 @@ async function main() {
     if (!prompt) return;
     const { tag, name } = projectInfo(event.workspaceRoot || event.cwd);
     // 自动召回、MCP 和保存共用发言时的设备与项目。关闭保存时不落盘用户文字。
-    const pending = { id, tag, device: deviceName(config), recall: canRecall, cross: canRecall && cross };
+    const pending = { id, tag, device: deviceName(config), recall: canRecall, retain: canRetain, cross: canRecall && cross };
     if (canRetain) {
       pending.name = name;
       pending.prompt = prompt;
@@ -99,7 +99,8 @@ async function main() {
   const pending = JSON.parse(fs.readFileSync(file, 'utf8'));
   if (pending.id !== id) return;
   fs.unlinkSync(file);
-  if (event.hookEventName !== 'stop' || !pending.prompt) return;
+  // 显式操作由 MCP 独立处理，避免整轮自动保存重复记录或重新写入已删除的事实。
+  if (event.hookEventName !== 'stop' || !pending.prompt || pending.managed) return;
   const { config, retain: canRetain } = settings();
   if (config.enabled === false || !config.apiKey || !config.apiUrl || !canRetain) return;
   // 单独的来源行仅复述旧事实，避免下一轮又将其提取为新决定。
