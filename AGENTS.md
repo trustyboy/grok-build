@@ -226,10 +226,10 @@ if ($LASTEXITCODE -ne 0) { throw "hkh-win Release 构建失败，SSH 退出码�
 ## Hindsight 项目记忆
 
 - `UserPromptSubmit` 的命令及 HTTP 放行结果支持 `hookSpecificOutput.additionalContext`。`turn.rs` 仅在顶层真人输入时按序注入独立的 `wrap_hook_note`，保留门禁、回显与 `UserPromptTransform` 的原有顺序。`isHumanPrompt` 用于排除后台唤醒及子代理。
-- 插件源码 `tools/hindsight`，安装到 `$GROK_HOME/plugins/hindsight`，连接凭据仅放用户目录 `hindsight.json`。保存按 `sessionId` 和 `promptId` 配对，只写当前项目标签和 `metadata.project_name`，禁止带入工具正文、召回提醒和系统提示词。Release 后运行 `python -B tools/test-hindsight.py`。
-- `/hindsight` 与钩子共用 `session.cjs`，会话覆盖 `recall/retain/cross`。`enabled: false` 优先。跨项目默认开启，`crossProject.autoRecall: false` 仅暂停自动补充。`status` 只读查询库配置。
-- `plugin.json` 内联注册只读 MCP `hindsight_recall`。`mcp.cjs` 由宿主 `GROK_SESSION_ID` 读取本轮 `hindsight-pending` 的项目标签和开关，模型只能选 `current`（默认）、`others`、`all`。关闭保存时只记录轮次标识、标签和开关，停止、取消和失败时按轮次清除。
-- `recall.cjs` 并行查询同库两组记忆。当前项目用 `all_strict`，其他项目用 `tag_groups.not` 排除当前项目并核对返回的项目标签。按当前项目优先去重、分组，单路故障保留可用结果。
+- 插件源码 `tools/hindsight`，安装到 `$GROK_HOME/plugins/hindsight`，连接凭据仅放用户目录 `hindsight.json`。保存按 `sessionId` 和 `promptId` 配对，写入当前项目和设备标签及 `metadata.project_name/device_name`，禁止带入工具正文、召回提醒和系统提示词。Release 后运行 `python -B tools/test-hindsight.py`。
+- `/hindsight` 与钩子共用 `session.cjs`，会话覆盖 `recall/retain/cross`。`enabled: false` 优先。跨项目默认开启，`crossProject.autoRecall: false` 仅暂停自动补充。`status` 只读查询库配置并显示设备名。
+- `plugin.json` 内联注册只读 MCP `hindsight_recall`。`mcp.cjs` 由宿主 `GROK_SESSION_ID` 读取本轮 `hindsight-pending` 的项目标签、设备名和开关，模型只能选 `current`（默认）、`others`、`all`。关闭保存时不落盘用户文字，停止、取消和失败时按轮次清除。
+- `recall.cjs` 用 `device.name` 或主机名的小写值计算独立设备标签。当前项目用 `all_strict`，其他项目用 `tag_groups.not` 排除当前项目并核对归属。每个范围并行查本机和非本机，共享预算，先项目后设备排序去重。旧记录按未知设备保留，单路故障保留其余结果。
 - 当前服务使用 RRF，插件保留三类事实及服务端顺序。召回等待 5 秒，提交钩子上限 8 秒，保存和连接检查沿用 2.5 秒。`<hindsight_memory>` 和独立的记忆来源行禁止再次入库。
 
 ## 插件系统（vision-bridge）

@@ -1,10 +1,12 @@
 """使用隔离配置和真实 Release 后端验证 Hindsight 自动召回、主动检索与会话开关。"""
 import argparse
+import hashlib
 import importlib.util
 import json
 import os
 from pathlib import Path
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
@@ -78,6 +80,11 @@ class Model(FAST.Upstream):
         self.respond(("data: " + json.dumps(chunk) + "\n\ndata: [DONE]\n\n").encode(), "text/event-stream")
 
 
+def device_tag(name):
+    """依据独立的设备名计算预期标签，不复用插件的实现。"""
+    return "device:" + hashlib.sha256(name.lower().encode()).hexdigest()[:24]
+
+
 class Hindsight(BaseHTTPRequestHandler):
     """模拟 Hindsight 的读写通道，并单独记录状态命令的配置读取。"""
 
@@ -104,19 +111,30 @@ class Hindsight(BaseHTTPRequestHandler):
     def do_POST(self):
         """召回与保存共用一条通道，按路径区分并保留鉴权。"""
         payload = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        auth = self.headers.get("Authorization")
         if self.path == PATH + "/recall" and "tag_groups" in payload:
-            # 跨项目请求独立记录，两个并发查询的到达顺序不影响断言。
-            self.server.cross_requests.append((self.headers.get("Authorization"), payload))
-            if self.server.other_memories is None:
+            # 每个项目范围分别记录本机和其他设备的请求，忽略并发到达顺序。
+            project, device = payload["tag_groups"]
+            cross = "not" in project
+            if "not" in device:
+                self.server.remote_requests.append((auth, payload))
+                items = self.server.other_memories if cross else self.server.remote_memories
+            elif cross:
+                self.server.cross_requests.append((auth, payload))
+                items = self.server.cross_local if self.server.other_memories is not None else None
+            else:
+                self.send_error(400)
+                return
+            if items is None:
                 self.respond(503, {"detail": "fixture cross unavailable"})
             else:
-                self.respond(200, {"results": self.server.other_memories})
+                self.respond(200, {"results": items})
             return
-        self.server.requests.append((self.path, self.headers.get("Authorization"), payload))
+        self.server.requests.append((self.path, auth, payload))
         if self.path == PATH + "/recall":
             if payload["query"].startswith("主动搜索"):
                 fact = "ACTIVE_FIRST" if "线索" in payload["query"] else "ACTIVE_SECOND"
-                self.respond(200, {"results": [{"text": fact + " password=server-secret"}] * 2})
+                self.respond(200, {"results": [{"text": fact + " password=server-secret", "tags": payload["tags"]}] * 2})
                 return
             if self.server.memory is None:
                 self.respond(503, {"detail": "fixture recall unavailable"})
@@ -124,7 +142,7 @@ class Hindsight(BaseHTTPRequestHandler):
             if self.server.memory == "HINDSIGHT_RECALL_COLD":
                 # 模拟服务重启后实测约 3.3 秒的首次召回，覆盖旧的 2.5 秒超时。
                 time.sleep(3.3)
-            self.respond(200, {"results": [{"text": self.server.memory}] if self.server.memory else []})
+            self.respond(200, {"results": [{"text": self.server.memory, "tags": payload["tags"]}] if self.server.memory else []})
         elif self.path == PATH:
             self.respond(200, {"success": True})
         else:
@@ -166,12 +184,32 @@ def run_checks(exe, root, model, hindsight):
                                                 "_meta": {"modelId": "chat", "yoloMode": True}})["sessionId"]
 
             seen = set()
+            hostname = socket.gethostname()
+            local_device = device_tag(hostname)
+
+            def check_devices():
+                """核对每个范围的另一半预算和过滤条件，包括只查本项目或关闭召回的轮次。"""
+                pending = list(hindsight.remote_requests)
+                for route, auth, query in hindsight.requests:
+                    if route != PATH + "/recall":
+                        continue
+                    project, device = query["tags"]
+                    filters = [{"tags": [project], "match": "all_strict"},
+                               {"not": {"tags": [device], "match": "any_strict"}}]
+                    expected = {k: v for k, v in query.items() if k not in ("tags", "tags_match")}
+                    pending.remove((auth, {**expected, "tag_groups": filters}))
+                for auth, query in hindsight.cross_requests:
+                    project, device = query["tag_groups"]
+                    filters = [project, {"not": {"tags": device["tags"], "match": "any_strict"}}]
+                    pending.remove((auth, {**query, "tag_groups": filters}))
+                assert not pending, pending
 
             def check_cross(tags):
                 """所有补充查询必须由服务端先排除当前项目，使用相同的认证和事实范围。"""
                 for auth, query in hindsight.cross_requests:
                     assert auth == f"Bearer {API_KEY}"
-                    assert query["tag_groups"] == [{"not": {"tags": tags, "match": "any_strict"}}], query
+                    assert query["tag_groups"] == [{"not": {"tags": tags, "match": "any_strict"}},
+                                                   {"tags": [local_device], "match": "all_strict"}], query
                     assert "tags" not in query and "tags_match" not in query, query
                     assert query["types"] == ["world", "experience", "observation"]
                     assert "fixture-private" not in query["query"] and "client-secret" not in query["query"]
@@ -181,6 +219,7 @@ def run_checks(exe, root, model, hindsight):
                 model.requests.clear()
                 hindsight.requests.clear()
                 hindsight.cross_requests.clear()
+                hindsight.remote_requests.clear()
                 hindsight.memory = memory
                 result = rpc.call("session/prompt", {"sessionId": session, "prompt": [
                     {"type": "text", "text": prompt + " api_key=fixture-private"}]})
@@ -208,17 +247,20 @@ def run_checks(exe, root, model, hindsight):
                     assert prompt in query["query"] and query["tags_match"] == "all_strict"
                     for secret in ("fixture-private", "HINDSIGHT_RECALL_", API_KEY):
                         assert secret not in json.dumps(query), f"召回出现额外内容：{secret}"
+                check_devices()
                 assert len(hindsight.cross_requests) == int(recall and cross), hindsight.cross_requests
                 if recall and cross:
-                    check_cross(query["tags"])
+                    check_cross(query["tags"][:1])
                     extra = hindsight.cross_requests[0][1]
-                    assert extra["query"] == query["query"] and extra["budget"] == "low" and extra["max_tokens"] == 500
+                    assert extra["query"] == query["query"] and extra["budget"] == "low" and extra["max_tokens"] == 250
                 if not retain:
                     return None
                 save = hindsight.requests[-1][2]
                 assert save["async"] is True and len(save["items"]) == 1
                 item = save["items"][0]
-                assert len(item["tags"]) == 1, item
+                assert len(item["tags"]) == 2 and item["tags"][1] == local_device, item
+                assert item["metadata"]["device_name"].lower() == hostname.lower(), item
+                assert item["observation_scopes"] == "combined"
                 assert item["metadata"]["project_name"] in ("work", "other"), item["metadata"]
                 assert not recall or item["tags"] == query["tags"]
                 assert item["document_id"] not in seen
@@ -228,7 +270,7 @@ def run_checks(exe, root, model, hindsight):
                 assert prompt in turns[0]["content"] and turns[1]["content"] == "ok"
                 for secret in ("fixture-private", "HINDSIGHT_RECALL_", "<hindsight_memory>", "来自历史记忆", API_KEY):
                     assert secret not in json.dumps(save, ensure_ascii=False), f"保存出现额外内容：{secret}"
-                return item["tags"]
+                return item["tags"][:1]
 
             def command_output(session):
                 """只收集会话直接推送的文本块，命令输出不经过模型。"""
@@ -250,12 +292,13 @@ def run_checks(exe, root, model, hindsight):
                 model.requests.clear()
                 hindsight.requests.clear()
                 hindsight.cross_requests.clear()
+                hindsight.remote_requests.clear()
                 hindsight.gets.clear()
                 rpc.notifications.clear()
                 result = rpc.call("session/prompt", {"sessionId": first, "prompt": [{"type": "text", "text": text}]})
                 assert result["stopReason"] == "end_turn", (text, result)
                 assert not model.requests, ("命令不应请求模型", text)
-                assert not hindsight.requests and not hindsight.cross_requests, ("命令不应读写记忆", text)
+                assert not hindsight.requests and not hindsight.cross_requests and not hindsight.remote_requests, text
                 assert len(hindsight.gets) == int(expect_config), (text, hindsight.gets)
                 if expect_config:
                     path, auth = hindsight.gets[0]
@@ -282,6 +325,7 @@ def run_checks(exe, root, model, hindsight):
                 model.requests.clear()
                 hindsight.requests.clear()
                 hindsight.cross_requests.clear()
+                hindsight.remote_requests.clear()
                 hindsight.memory = memory
                 model.turn += 1
                 model.calls = [("search_tool", {"query": "hindsight_recall"})] + [
@@ -297,6 +341,7 @@ def run_checks(exe, root, model, hindsight):
                 assert all(key in discovery for key in ("hindsight__hindsight_recall", "max_tokens", "scope")), discovery
                 assert all(auth == f"Bearer {API_KEY}" for _, auth, _ in hindsight.requests)
                 assert not any(secret in str(answers) for secret in (API_KEY, "server-secret")), answers
+                check_devices()
                 return answers
 
             queries = [{"query": "主动搜索线索 token=client-secret"},
@@ -306,9 +351,9 @@ def run_checks(exe, root, model, hindsight):
                 assert answer.count(fact) == 1 and "<hindsight_memory>" in answer, answer
             assert [path for path, _, _ in hindsight.requests] == [PATH + "/recall"] * 3 + [PATH], hindsight.requests
             for (_, _, query), (budget, tokens) in zip(hindsight.requests, [("low", 1000), ("mid", 3000), ("high", 1800)]):
-                assert query["tags"] == tag and query["tags_match"] == "all_strict", query
+                assert query["tags"] == tag + [local_device] and query["tags_match"] == "all_strict", query
                 assert query["types"] == ["world", "experience", "observation"]
-                assert query["budget"] == budget and query["max_tokens"] == tokens
+                assert query["budget"] == budget and query["max_tokens"] * 2 == tokens
                 assert "client-secret" not in query["query"]
             saved = json.dumps(hindsight.requests[-1][2], ensure_ascii=False)
             assert not any(text in saved for text in ("ACTIVE_", "主动搜索", "client-secret", "server-secret")), saved
@@ -337,10 +382,10 @@ def run_checks(exe, root, model, hindsight):
             assert "ACTIVE_FIRST" not in others and "CROSS_FOUR" in others
             assert both.index("ACTIVE_FIRST") < both.index("CROSS_ONE") and "BAD_" not in notes + others + both
             check_cross(tag)
-            assert [query["max_tokens"] for _, query in hindsight.cross_requests] == [500, 3000, 1000]
-            assert [query["max_tokens"] for route, _, query in hindsight.requests if route.endswith("/recall")] == [1000, 3000, 2000]
+            assert [query["max_tokens"] for _, query in hindsight.cross_requests] == [250, 1500, 500]
+            assert [query["max_tokens"] for route, _, query in hindsight.requests if route.endswith("/recall")] == [500, 1500, 1000]
             item = hindsight.requests[-1][2]["items"][0]
-            assert item["tags"] == tag and item["metadata"]["project_name"] == "work" and "CROSS_" not in str(item)
+            assert item["tags"] == tag + [local_device] and item["metadata"]["project_name"] == "work" and "CROSS_" not in str(item)
             assert "跨项目关闭" in command("/hindsight cross off")
             local, *blocked = search_turn(first, scopes)
             assert "ACTIVE_FIRST" in local and all("跨项目检索已关闭" in answer for answer in blocked)
@@ -354,14 +399,55 @@ def run_checks(exe, root, model, hindsight):
             hindsight.other_memories = []
             print("PASS: 默认跨项目、当前项目优先、来源与去重、三种范围、独立开关、单路故障和写入归属", flush=True)
 
+            # 模拟同一库里的两台设备和两个项目。旧记录、错误归属和重复项均混入服务端结果。
+            config_path = home / "hindsight.json"
+            original = config_path.read_text(encoding="utf-8")
+            config_path.write_text(json.dumps({**json.loads(original), "device": {"name": "  Dev-A  "}}), encoding="utf-8")
+            assert "当前设备：Dev-A" in command("/hindsight status", expect_config=True)
+            alias = device_tag("dev-a")
+            remote = device_tag("dev-b")
+            hindsight.remote_memories = [
+                {"text": "BAD_LOCAL", "tags": tag + [alias]}, {"text": "BAD_PROJECT", "tags": second_tag + [remote]},
+                {"text": "DEVICE_LOCAL", "tags": tag + [remote]},
+                {"text": "THERE", "tags": tag + [remote], "metadata": {"device_name": "Dev-B"}},
+                {"text": "LEGACY", "tags": tag, "metadata": {"device_name": "Dev-A"}},
+            ]
+            hindsight.cross_local = [
+                {"text": "THERE", "tags": second_tag + [alias]},
+                {"text": "NEAR", "tags": second_tag + [alias], "metadata": {"project_name": "other"}},
+            ]
+            hindsight.other_memories = [
+                {"text": "FAR", "tags": second_tag + [remote], "metadata": {"device_name": "dev-b", "project_name": "other"}},
+                {"text": "OLD", "tags": second_tag}, {"text": "OVER_LIMIT", "tags": second_tag},
+            ]
+            both = search_turn(first, scopes[2:], "DEVICE_LOCAL")[0]
+            messages = model.requests[0][1]["messages"]
+            last = max(i for i, message in enumerate(messages) if message["role"] == "assistant")
+            notes = json.dumps(messages[last + 1:], ensure_ascii=False)
+            for text, fact in ((notes, "DEVICE_LOCAL"), (both, "ACTIVE_FIRST")):
+                labels = [f"[本机] {fact}", "[其他设备 Dev-B] THERE", "[未知设备] LEGACY",
+                          "[本机] [other] NEAR", "[其他设备 dev-b] [other] FAR", "[未知设备] [项目"]
+                positions = [text.index(label) for label in labels]
+                assert positions == sorted(positions) and "当前设备：Dev-A" in text, text
+                assert "BAD_" not in text and text.count("THERE") == 1, text
+            assert notes.count("DEVICE_LOCAL") == 1 and "OVER_LIMIT" not in notes and "OVER_LIMIT" in both, notes
+            assert all(query["tags"] == tag + [alias] for route, _, query in hindsight.requests if route.endswith("/recall"))
+            item = hindsight.requests[-1][2]["items"][0]
+            assert item["tags"] == tag + [alias] and item["metadata"]["device_name"] == "Dev-A", item
+            assert not any(word in str(item) for word in ("THERE", "LEGACY", "Dev-B", "NEAR")), item
+            hindsight.remote_memories = None
+            partial = search_turn(first, scopes[:1])[0]
+            assert "[本机] ACTIVE_FIRST" in partial and "其他设备检索失败" in partial, partial
+            hindsight.remote_memories = hindsight.cross_local = hindsight.other_memories = []
+            config_path.write_text(original, encoding="utf-8")
+            print("PASS: 设备别名、同项目跨设备、四级排序、共享限额、旧记忆和单设备查询故障", flush=True)
+
             # 空结果可继续换词，服务失败只能给出脱敏错误。模型不能覆盖项目标签。
             answers = search_turn(second, [{"query": "空结果"}, {"query": "尝试跨项目", "tags": tag}])
             assert "没有匹配" in answers[0] and "ACTIVE_" not in answers[1], answers
             assert [route for route, _, _ in hindsight.requests] == [PATH + "/recall"] * 2 + [PATH]
             failure = search_turn(second, [{"query": "服务故障"}], None)[0]
             assert "HTTP 503" in failure and "fixture recall unavailable" not in failure, failure
-            config_path = home / "hindsight.json"
-            original = config_path.read_text(encoding="utf-8")
             config_path.write_text(json.dumps({**json.loads(original), "crossProject": {"autoRecall": False}}), encoding="utf-8")
             search_turn(first, scopes[1:2])
             assert len(hindsight.cross_requests) == 1 and hindsight.cross_requests[0][1]["query"] == "主动搜索线索"
@@ -391,7 +477,7 @@ def run_checks(exe, root, model, hindsight):
             denied = search_turn(first, queries[:1])
             assert "未开启" in denied[0] and [path for path, _, _ in hindsight.requests] == [PATH], denied
             assert "ACTIVE_FIRST" in search_turn(second, queries[:1])[0]
-            assert hindsight.requests[1][2]["tags"] == second_tag, hindsight.requests
+            assert hindsight.requests[1][2]["tags"] == second_tag + [local_device], hindsight.requests
             command("/hindsight recall on")
             command("/hindsight retain off")
             turn(first, "关闭保存仍召回", "HINDSIGHT_RECALL_KEPT", recall=True, retain=False)
@@ -459,6 +545,9 @@ def main():
         model.calls = []
         model.turn = 0
         hindsight.cross_requests = []
+        hindsight.remote_requests = []
+        hindsight.remote_memories = []
+        hindsight.cross_local = []
         hindsight.other_memories = []
         hindsight.gets = []
         hindsight.config_status = 200

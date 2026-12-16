@@ -2,6 +2,7 @@
 
 const fs = require('node:fs');
 const { settings, save, request } = require('../session.cjs');
+const { deviceName } = require('../recall.cjs');
 
 const usage = '用法：/hindsight [on|off|status] 或 /hindsight <recall|retain|cross> <on|off>';
 const label = enabled => enabled ? '开启' : '关闭';
@@ -30,11 +31,11 @@ async function main() {
   const args = event.arguments.trim().toLowerCase().replace(/\s+/g, ' ');
   if (args && !/^(?:status|(?:(?:recall|retain|cross) )?(?:on|off))$/.test(args)) return usage;
   const { config, overrides, recall, retain, cross } = settings();
-  const bank = config.bankId || 'coding';
-  if (config.enabled === false) return `Hindsight · 记忆库：${bank} · 全局已禁用，召回、保存和跨项目检索均关闭，连接未检查。`;
+  const identity = `Hindsight · 记忆库：${config.bankId || 'coding'} · 当前设备：${deviceName(config)}`;
+  if (config.enabled === false) return `${identity} · 全局已禁用，召回、保存和跨项目检索均关闭，连接未检查。`;
   if (!config.apiUrl || !config.apiKey) return 'Hindsight：请在 hindsight.json 中填写 apiUrl 和 apiKey。';
   if (args === 'status') {
-    return `Hindsight · 记忆库：${bank} · 连接：${await connection(config)}\n${summary(recall, retain, cross, config)}召回开关同时控制自动召回和模型主动搜索。`;
+    return `${identity} · 连接：${await connection(config)}\n${summary(recall, retain, cross, config)}召回开关同时控制自动召回和模型主动搜索。`;
   }
   if (!process.env.GROK_PLUGIN_SESSION_DIR) return 'Hindsight：当前会话目录不可用。';
   const [action, value] = args.split(' ');

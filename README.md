@@ -62,8 +62,14 @@ for the version of the code present in this tree.
 
 **从 v1.4.0 起，默认开启同一记忆库内的跨项目检索。** 升级时将整个插件目录复制到安装位置并重启 Grok。旧配置省略 `crossProject` 时也会采用上面的默认值。需要严格隔离的项目可使用独立记忆库。
 
-- **自动召回**会在每次真人发言时并行查询两组记忆。当前项目排在前面，最多 8 条，预算 1000 token。其他项目默认补充 3 条，预算 500 token，由 `crossProject.maxResults` 和 `crossProject.maxTokens` 调整。相同内容优先保留当前项目的记录。
-- **主动搜索**由模型按需调用插件自带的只读工具 `hindsight_recall`。`scope` 默认是 `current`（当前项目），也可选 `others`（其他项目）或 `all`（两组都查，当前项目优先）。例如，可以问「其他项目以前怎么解决 Windows 后台启动崩溃的？」模型可根据线索继续查询，每次将搜索词发送给 Hindsight。
+**从 v1.5.0 起，插件会自动区分设备。** 默认使用运行 Grok 的系统主机名。要使用别名，可在 `hindsight.json` 的顶层添加 `"device": { "name": "ndpc" }`，并把 `ndpc` 换成本机的名称。新记忆会把设备名写入 Hindsight。设置别名后，插件只写入别名。
+
+多台电脑共用同一个记忆库时，请使用各自唯一且稳定的设备名。插件匹配名称时忽略大小写，空白别名会回退到主机名。改名后，已有记录仍归属原名称。升级前的记忆会标为「未知设备」，无需迁移。
+
+- **自动召回**会在每次真人发言时查询记忆。当前项目排在前面，最多 8 条，预算 1000 token；其他项目默认补充 3 条，预算 500 token，由 `crossProject.maxResults` 和 `crossProject.maxTokens` 调整。相同内容优先保留当前项目的记录。
+- **主动搜索**由模型按需调用插件自带的只读工具 `hindsight_recall`。`scope` 默认是 `current`（当前项目），也可选 `others`（其他项目）或 `all`（两组都查，当前项目优先）。例如，可以问「其他项目以前怎么解决 Windows 后台启动崩溃的？」模型可根据线索继续查询，搜索词会发送给 Hindsight。
+
+自动召回和主动搜索都按 **当前项目本机 → 当前项目其他设备 → 其他项目本机 → 其他项目其他设备** 的顺序返回结果。同一级保留服务排序，未知设备归入对应项目的其他设备组。每个项目范围的 token 预算由本机和其他设备平分。插件会提醒模型在本机核实其他或未知设备的环境信息。关闭跨项目检索后，同一项目的多台设备仍会共享记忆。
 
 `autoRecall` 控制两种检索。只想在模型主动搜索时参考其他项目，可将 `crossProject.autoRecall` 设为 `false`。希望新会话默认只查当前项目，可将 `crossProject.enabled` 设为 `false`。跨项目结果会标注项目名，缺少名称时显示标签短码。无法确认项目归属的记录会从补充结果中排除。
 
@@ -82,7 +88,7 @@ for the version of the code present in this tree.
 | `/hindsight recall on`、`/hindsight recall off` | 同时控制自动召回和模型主动搜索 |
 | `/hindsight retain on`、`/hindsight retain off` | 单独控制回答后保存 |
 | `/hindsight cross on`、`/hindsight cross off` | 在当前会话开启或关闭跨项目检索，关闭后仅查询当前项目 |
-| `/hindsight status` | 显示召回、保存、跨项目开关和记忆库名称，并只读检查连接 |
+| `/hindsight status` | 显示召回、保存、跨项目开关、当前设备和记忆库名称，并只读检查连接 |
 
 例如，想继续参考已有记忆，同时暂停保存新对话，可输入 `/hindsight retain off`。已召回的内容仍属于当前对话上下文。`/memory` 管理 Grok 内置记忆；在 `/plugins` 中停用 Hindsight 后，它的命令会随插件一起移除。
 

@@ -1,7 +1,7 @@
 {
   "name": "hindsight",
-  "version": "1.4.0",
-  "description": "优先召回当前项目记忆，支持跨项目补充和模型主动检索，按当前项目保存对话。",
+  "version": "1.5.0",
+  "description": "按项目和设备保存对话，自动召回和主动搜索时优先当前项目及本机记忆。",
   "mcpServers": {
     "hindsight": {
       "command": "node",

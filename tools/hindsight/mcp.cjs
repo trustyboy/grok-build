@@ -10,7 +10,7 @@ const { clean, recall } = require('./recall.cjs');
 const instructions = '需要核实历史决定、偏好或排障细节时，使用 hindsight_recall 按关键词检索。优先查询当前项目，需参考其他项目经验时用 scope=others 或 all。仅提供必要关键词，避免发送凭据、源码和工具输出。';
 const tool = {
   name: 'hindsight_recall',
-  description: '只读检索 Hindsight 项目记忆。优先采用当前项目的记录，引用其他项目时标注来源。',
+  description: '只读检索 Hindsight 项目记忆。优先当前项目，同项目优先本机。引用其他项目时标注来源，其他或未知设备的环境信息需在本机核实。',
   annotations: { readOnlyHint: true },
   inputSchema: {
     type: 'object', additionalProperties: false, required: ['query'],
@@ -50,12 +50,13 @@ async function search(args) {
       return output('Hindsight 召回已关闭或当前没有可检索的用户轮次。', true);
     }
     const turn = JSON.parse(fs.readFileSync(file, 'utf8'));
-    if (turn.recall !== true || typeof turn.tag !== 'string' || !/^project:[a-f0-9]{24}$/.test(turn.tag)) {
+    if (turn.recall !== true || typeof turn.tag !== 'string' || !/^project:[a-f0-9]{24}$/.test(turn.tag)
+        || typeof turn.device !== 'string' || !turn.device) {
       return output('本轮未开启项目记忆召回。', true);
     }
     if (!config.apiUrl || !config.apiKey) return output('请检查 Hindsight 连接配置。', true);
     if (scope !== 'current' && turn.cross !== true) return output('本轮跨项目检索已关闭。', true);
-    const notes = await recall(config, query, turn.tag, scope, { budget, max_tokens });
+    const notes = await recall(config, query, turn, scope, { budget, max_tokens });
     return output(notes || '所选范围内没有匹配的历史记忆。');
   } catch (error) {
     const reason = /^HTTP \d+$/.test(error.message) ? error.message

@@ -3,7 +3,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { settings, request, pendingFile, hash } = require('../session.cjs');
-const { clean, recall } = require('../recall.cjs');
+const { clean, deviceName, deviceTag, recall } = require('../recall.cjs');
 const { execFileSync } = require('node:child_process');
 
 // 仓库使用去掉协议和用户信息的远端标识，兼容 SSH、HTTPS 和不同机器的克隆。
@@ -56,7 +56,8 @@ async function retain(config, turn, reply, tools) {
   await request(config, '/memories', { async: true, items: [{
     document_id: `grok-${turn.id}`, content: JSON.stringify(messages),
     context: 'Grok Build 编程对话；user 为用户原话，assistant 为助手回复，action 仅记录工具名称。',
-    tags: [turn.tag], observation_scopes: 'combined', metadata: { source: 'grok-build', project_name: turn.name },
+    tags: [turn.tag, deviceTag(turn.device)], observation_scopes: 'combined',
+    metadata: { source: 'grok-build', project_name: turn.name, device_name: turn.device },
   }] });
 }
 
@@ -76,8 +77,8 @@ async function main() {
     const prompt = clean(event.prompt);
     if (!prompt) return;
     const { tag, name } = projectInfo(event.workspaceRoot || event.cwd);
-    // MCP 进程只有会话 ID，按本轮快照读取标签与召回开关。关闭保存时不落盘用户文字。
-    const pending = { id, tag, recall: canRecall, cross: canRecall && cross };
+    // 自动召回、MCP 和保存共用发言时的设备与项目。关闭保存时不落盘用户文字。
+    const pending = { id, tag, device: deviceName(config), recall: canRecall, cross: canRecall && cross };
     if (canRetain) {
       pending.name = name;
       pending.prompt = prompt;
@@ -87,7 +88,7 @@ async function main() {
     fs.writeFileSync(file, JSON.stringify(pending), { mode: 0o600 });
     if (canRecall) {
       const scope = cross && config.crossProject?.autoRecall !== false ? 'all' : 'current';
-      const additionalContext = await recall(config, prompt, tag, scope);
+      const additionalContext = await recall(config, prompt, pending, scope);
       if (additionalContext) {
         process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: 'UserPromptSubmit', additionalContext } }));
       }
